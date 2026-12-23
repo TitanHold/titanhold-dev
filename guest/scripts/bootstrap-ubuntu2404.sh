@@ -56,6 +56,11 @@ KERNEL_REL="$(uname -r)"
 if apt-cache show "linux-cloud-tools-${KERNEL_REL}" >/dev/null 2>&1; then
   apt-get install -y --no-install-recommends "linux-cloud-tools-${KERNEL_REL}" || true
 fi
+if systemctl list-unit-files hv-kvp-daemon.service >/dev/null 2>&1; then
+  systemctl enable hv-kvp-daemon.service >/dev/null 2>&1 || true
+  # May report a BindsTo= device dependency failure until the next reboot if installed post-boot.
+  systemctl start hv-kvp-daemon.service >/dev/null 2>&1 || true
+fi
 
 echo "[2/9] Ensuring ${TITANHOLD_USER} user and TitanHold-Dev directories exist..."
 if ! id "${TITANHOLD_USER}" >/dev/null 2>&1; then
@@ -133,6 +138,9 @@ su - "${TITANHOLD_USER}" -c '
   fi
   if ! command -v agy >/dev/null 2>&1 && [[ ! -x "${HOME}/.local/bin/agy" ]]; then
     curl -fsSL https://antigravity.google/cli/install.sh | bash
+  fi
+  if ! grep -q "\.local/bin" "${HOME}/.bashrc" 2>/dev/null; then
+    printf "\nexport PATH=\"\$HOME/.local/bin:\$PATH\"\n" >> "${HOME}/.bashrc"
   fi
 '
 

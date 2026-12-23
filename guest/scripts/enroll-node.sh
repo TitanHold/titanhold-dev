@@ -104,8 +104,10 @@ AGY_MCP_FILE="${AGY_CFG_DIR}/mcp_config.json"
 
 install -d -m 0750 -o root -g "${AGY_USER}" /etc/titanhold-dev
 install -d -m 0700 -o root -g root /var/lib/titanhold-dev /var/lib/titanhold-dev/spool
-install -d -m 0700 -o "${AGY_USER}" -g "${AGY_USER}" "${TITANHOLD_CFG_DIR}"
-install -d -m 0700 -o "${AGY_USER}" -g "${AGY_USER}" "${AGY_CFG_DIR}"
+# Create parent ~/.config and ~/.gemini owned by AGY_USER first; otherwise
+# `install -d` creates missing parents as root:root and blocks `agy` login.
+install -d -m 0700 -o "${AGY_USER}" -g "${AGY_USER}" "${AGY_HOME}/.config" "${TITANHOLD_CFG_DIR}"
+install -d -m 0700 -o "${AGY_USER}" -g "${AGY_USER}" "${AGY_HOME}/.gemini" "${AGY_CFG_DIR}"
 
 echo "[1/6] Writing non-secret /etc/titanhold-dev/node.toml (0640)..."
 TMP_CFG="$(mktemp /etc/titanhold-dev/.node.toml.XXXXXX)"

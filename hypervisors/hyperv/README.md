@@ -92,4 +92,7 @@ titanhold-devd doctor --config /etc/titanhold-dev/node.toml
 
 - **Secure Boot violation on boot:** Verify the VM uses `-SecureBootTemplate 'MicrosoftUEFICertificateAuthority'` (not `MicrosoftWindows`).
 - **vTPM fails to enable:** Confirm host credential/guardian state allows `Set-VMKeyProtector -NewLocalKeyProtector`.
-- **Empty KVP IPv4/FQDN:** Ensure Ubuntu's `hv_kvp_daemon` (`linux-cloud-tools-$(uname -r)`) is installed and running inside the guest.
+- **Insufficient RAM on `Start-VM` (`0x800705AA`):** Pass `-DynamicMemory` (or adjust `Set-VMMemory -DynamicMemoryEnabled $true -StartupBytes 2GB -MinimumBytes 2GB -MaximumBytes 8GB`) if host free RAM is tight.
+- **Converted cloud image stuck at ~3.5 GiB:** Pre-resize the base image (e.g., `qemu-img resize noble.img 128G`) before converting to dynamic VHDX, or pass `-IndependentDisk`.
+- **Empty KVP IPv4/FQDN on first boot:** Ensure Ubuntu's `hv_kvp_daemon` (`linux-cloud-tools-$(uname -r)`) is installed and running inside the guest. If installed post-boot, `hv-kvp-daemon.service` may report a `BindsTo=` device dependency failure until the next reboot. Before KVP is up, match the VM's MAC strictly against `Get-NetNeighbor -InterfaceAlias "vEthernet ($SwitchName)"` (other `vEthernet` switches such as Multipass can hold duplicate `Permanent` ARP entries for the same Hyper-V MAC pool).
+- **Initial enrollment access:** `guest/cloud-init/user-data.yaml.tmpl` sets `lock_passwd: true`. When bootstrapping a raw cloud image on host-internal `Default Switch`, run `bootstrap-ubuntu2404.sh` with `TITANHOLD_ALLOW_LAN_SSH=true` so you can SSH in to run `enroll-node.sh`, `titanhold-devd pair`, and `agy` sign-in, then run `sudo ufw delete allow 22/tcp` once Cloudflare Tunnel and Remote Control are verified.

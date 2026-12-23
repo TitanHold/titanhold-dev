@@ -267,6 +267,10 @@ function New-TitanHoldDevVM {
         }
     }
     else {
+        $baseInfo = Get-VHD -Path $BaseVhdxPath
+        if ($diskBytes -gt $baseInfo.Size) {
+            Write-Warning ("Differencing VHDX inherits base virtual size ({0:N1} GiB), smaller than requested -DiskGB {1}. Pre-resize the base VHDX or pass -IndependentDisk." -f ($baseInfo.Size / 1GB), $DiskGB)
+        }
         New-VHD -Path $vmVhdxPath -ParentPath $BaseVhdxPath -Differencing | Out-Null
     }
 
