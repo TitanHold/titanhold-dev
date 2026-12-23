@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Idempotent Ubuntu 24.04 LTS (noble) bootstrap script for TitanHold-Dev guest VMs.
+# Supports both x86_64 (amd64) and aarch64 (arm64).
+
+TITANHOLD_USER="${TITANHOLD_USER:-titanhold}"
+TITANHOLD_ALLOW_LAN_SSH="${TITANHOLD_ALLOW_LAN_SSH:-false}"
+TITANHOLD_VENV_DIR="${TITANHOLD_VENV_DIR:-/opt/titanhold-dev/venv}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SYSTEMD_SRC_DIR="${SCRIPT_DIR}/../systemd"
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "error: bootstrap-ubuntu2404.sh must run as root" >&2
+  exit 1
+fi
+
+ARCH="$(uname -m)"
+case "${ARCH}" in
+  x86_64)  DEB_ARCH="amd64" ;;
+  aarch64) DEB_ARCH="arm64" ;;
+  *)
+    echo "error: unsupported CPU architecture: ${ARCH}" >&2
+    exit 1
+    ;;
+esac
+
+export DEBIAN_FRONTEND=noninteractive
+
+echo "[1/9] Installing base packages and hypervisor integration tools (${DEB_ARCH})..."
+apt-get update -y
+apt-get install -y --no-install-recommends \
+  ca-certificates \
+  curl \
+  gnupg \
+  ufw \
+  openssh-server \
+  git \
+  jq \
+  ripgrep \
+  tmux \
+  build-essential \
+  pkg-config \
+  libssl-dev \
+  python3 \
+  python3-venv \
+  python3-pip \
+  unzip \
+  software-properties-common
+
+# Best-effort Hyper-V guest daemons (hv_kvp_daemon, hv_vss_daemon, hv_fcopy_daemon) on Ubuntu.
+if apt-cache show linux-cloud-tools-generic >/dev/null 2>&1; then
+  apt-get install -y --no-install-recommends linux-cloud-tools-generic linux-tools-generic || true
+fi
+KERNEL_REL="$(uname -r)"
+if apt-cache show "linux-cloud-tools-${KERNEL_REL}" >/dev/null 2>&1; then
+  apt-get install -y --no-install-recommends "linux-cloud-tools-${KERNEL_REL}" || true
+fi
+
+echo "[2/9] Ensuring ${TITANHOLD_USER} user and TitanHold-Dev directories exist..."
+if ! id "${TITANHOLD_USER}" >/dev/null 2>&1; then
+  useradd --create-home --shell /bin/bash --groups sudo "${TITANHOLD_USER}"
+fi
+
+install -d -m 0750 -o root -g "${TITANHOLD_USER}" /etc/titanhold-dev
+install -d -m 0700 -o root -g root /var/lib/titanhold-dev /var/lib/titanhold-dev/spool
+install -d -m 0755 -o root -g root /opt/titanhold-dev
+
+echo "[3/9] Hardening OpenSSH and UFW firewall (outbound-only default)..."
+install -d -m 0755 /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/99-titanhold-dev.conf <<'EOF'
+# Managed by TitanHold-Dev bootstrap-ubuntu2404.sh
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AllowAgentForwarding no
+X11Forwarding no
+# Note: TrustedUserCAKeys /etc/ssh/cloudflare_ssh_ca.pub is enabled by
+# enroll-node.sh only after /etc/ssh/cloudflare_ssh_ca.pub is installed so
+# `sshd -t` never fails on an unenrolled golden image.
+EOF
+sshd -t
+systemctl enable ssh >/dev/null 2>&1 || systemctl enable openssh-server >/dev/null 2>&1 || true
+
+ufw --force reset
+ufw default deny incoming
+ufw default allow outgoing
+if [[ "${TITANHOLD_ALLOW_LAN_SSH}" == "true" ]]; then
+  echo "warn: TITANHOLD_ALLOW_LAN_SSH=true — permitting TCP/22 inbound" >&2
+  ufw allow 22/tcp comment "TitanHold-Dev optional LAN SSH"
+fi
+ufw --force enable
+
+echo "[4/9] Installing GitHub CLI (gh)..."
+if ! command -v gh >/dev/null 2>&1; then
+  install -d -m 0755 /etc/apt/keyrings
+  curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+    | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
+  chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+  echo "deb [arch=${DEB_ARCH} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+    > /etc/apt/sources.list.d/github-cli.list
+  apt-get update -y
+  apt-get install -y --no-install-recommends gh
+fi
+
+echo "[5/9] Installing Node.js 22 LTS and Cloudflare cf CLI..."
+if ! command -v node >/dev/null 2>&1 || ! node --version | grep -qE '^v22\.'; then
+  install -d -m 0755 /etc/apt/keyrings
+  curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+    | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
+  echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
+    > /etc/apt/sources.list.d/nodesource.list
+  apt-get update -y
+  apt-get install -y --no-install-recommends nodejs
+fi
+if ! command -v cf >/dev/null 2>&1; then
+  npm install --global cf
+fi
+
+echo "[6/9] Creating Python venv and installing google-antigravity SDK..."
+if [[ ! -x "${TITANHOLD_VENV_DIR}/bin/python" ]]; then
+  python3 -m venv "${TITANHOLD_VENV_DIR}"
+fi
+"${TITANHOLD_VENV_DIR}/bin/pip" install --upgrade pip
+"${TITANHOLD_VENV_DIR}/bin/pip" install --upgrade google-antigravity
+
+echo "[7/9] Installing Rust stable toolchain and Antigravity CLI (agy) for ${TITANHOLD_USER}..."
+su - "${TITANHOLD_USER}" -c '
+  set -euo pipefail
+  if ! command -v rustup >/dev/null 2>&1; then
+    curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --component clippy,rustfmt
+  fi
+  if ! command -v agy >/dev/null 2>&1 && [[ ! -x "${HOME}/.local/bin/agy" ]]; then
+    curl -fsSL https://antigravity.google/cli/install.sh | bash
+  fi
+'
+
+echo "[8/9] Installing cloudflared (default unconfigured service disabled)..."
+if ! command -v cloudflared >/dev/null 2>&1; then
+  install -d -m 0755 /usr/share/keyrings
+  curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
+    | tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+  echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main" \
+    > /etc/apt/sources.list.d/cloudflared.list
+  apt-get update -y
+  apt-get install -y --no-install-recommends cloudflared
+fi
+systemctl disable --now cloudflared.service >/dev/null 2>&1 || true
+
+echo "[9/9] Installing systemd units and enabling linger for ${TITANHOLD_USER}..."
+if [[ -d "${SYSTEMD_SRC_DIR}" ]]; then
+  for unit in titanhold-cloudflared.service titanhold-devd.service agy-remote-control-ensure.service; do
+    if [[ -f "${SYSTEMD_SRC_DIR}/${unit}" ]]; then
+      install -m 0644 "${SYSTEMD_SRC_DIR}/${unit}" "/etc/systemd/system/${unit}"
+    fi
+  done
+  systemctl daemon-reload
+fi
+
+loginctl enable-linger "${TITANHOLD_USER}" || true
+
+echo "TitanHold-Dev bootstrap complete."
+echo "Next: install /usr/local/bin/titanhold-devd (if not baked by Packer) and run enroll-node.sh."

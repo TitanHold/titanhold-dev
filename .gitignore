@@ -1,0 +1,26 @@
+# Rust build outputs (Cargo.lock is intentionally tracked for pinned builds)
+/target/
+
+# Hypervisor disk images & boot media
+*.vhdx
+*.vhd
+*.qcow2
+*.img
+*.iso
+*.raw
+
+# Packer artifacts & local variables
+packer_cache/
+output-*/
+*.pkrvars.hcl
+!*.pkrvars.hcl.example
+
+# Secrets and node-local configuration
+secrets.env
+.env
+.env.*
+node.toml
+!*.example.toml
+
+# Local telemetry spool
+/spool/

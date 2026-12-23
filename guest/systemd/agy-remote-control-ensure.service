@@ -1,0 +1,16 @@
+[Unit]
+Description=Ensure Antigravity CLI Remote Control Daemon Health on Boot
+After=network-online.target systemd-logind.service
+Wants=network-online.target
+ConditionPathExists=/home/titanhold/.gemini/config/config.json
+
+[Service]
+Type=oneshot
+User=titanhold
+Environment=HOME=/home/titanhold
+Environment=PATH=/home/titanhold/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash -lc 'if command -v agy >/dev/null 2>&1; then agy remote-control status || echo "agy remote-control not yet signed in; run agy then agy remote-control start"; fi'
+RemainAfterExit=no
+
+[Install]
+WantedBy=multi-user.target

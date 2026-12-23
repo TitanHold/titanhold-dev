@@ -1,0 +1,33 @@
+[package]
+name = "titanhold-devd"
+description = "In-VM management, telemetry, and directive daemon for TitanHold-Dev nodes integrating with TitanHold-Intel over Cloudflare Access."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "titanhold-devd"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4.5", features = ["derive"] }
+hex = "0.4"
+hmac = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+titanhold-intel-proto = { path = "../titanhold-intel-proto" }
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "time", "signal", "process", "fs", "net", "io-util"] }
+toml = "0.8"
+url = "2.5"
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[lints]
+workspace = true

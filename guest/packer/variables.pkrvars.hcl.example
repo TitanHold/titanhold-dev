@@ -1,0 +1,12 @@
+# Copy to titanhold-dev.pkrvars.hcl (gitignored) and fill in local values.
+# Supply ssh_password via PKR_VAR_ssh_password instead of storing it on disk.
+
+ubuntu_iso_url      = "https://releases.ubuntu.com/24.04/ubuntu-24.04.3-live-server-amd64.iso"
+ubuntu_iso_checksum = "sha256:REPLACE_WITH_VERIFIED_UBUNTU_2404_ISO_SHA256"
+vm_name             = "titanhold-dev-golden"
+disk_size_mb        = 65536
+cpus                = 4
+memory_mb           = 8192
+hyperv_switch_name  = "Default Switch"
+titanhold_devd_binary = "../../target/release/titanhold-devd"
+autoinstall_http_dir  = "../autoinstall"

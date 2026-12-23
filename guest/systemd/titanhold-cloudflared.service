@@ -1,0 +1,32 @@
+[Unit]
+Description=TitanHold-Dev Outbound Cloudflare Tunnel Connector
+Documentation=https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/titanhold-dev/secrets.env
+
+[Service]
+Type=notify
+DynamicUser=yes
+# TUNNEL_TOKEN is loaded from /etc/titanhold-dev/secrets.env (mode 0600) by systemd
+# so the secret never appears in /proc/<pid>/cmdline.
+EnvironmentFile=/etc/titanhold-dev/secrets.env
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:20241 run
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=30s
+
+# Sandboxing
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

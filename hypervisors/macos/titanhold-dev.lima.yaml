@@ -1,0 +1,39 @@
+# TitanHold-Dev Lima Template for macOS (Apple Virtualization.framework)
+# Priority 3 deployment target.
+# Security defaults:
+#   - mounts: []          (host home directory and ~/.ssh are NOT shared into the guest)
+#   - ssh.forwardAgent: false
+
+vmType: "vz"
+os: "Linux"
+
+cpus: 4
+memory: "8GiB"
+disk: "64GiB"
+
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: "aarch64"
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img"
+    arch: "x86_64"
+
+mounts: []
+
+ssh:
+  localPort: 0
+  forwardAgent: false
+
+containerd:
+  system: false
+  user: false
+
+provision:
+  - mode: system
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      if [[ -x /opt/titanhold-dev/guest/scripts/bootstrap-ubuntu2404.sh ]]; then
+        /opt/titanhold-dev/guest/scripts/bootstrap-ubuntu2404.sh
+      else
+        echo "TitanHold-Dev base VM ready. Copy guest/ scripts and run bootstrap-ubuntu2404.sh + enroll-node.sh."
+      fi

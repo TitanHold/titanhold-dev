@@ -1,0 +1,53 @@
+#cloud-config
+# TitanHold-Dev NoCloud cloud-init template
+# Placeholders rendered by host hypervisor deploy tools:
+#   __NODE_ID__, __SSH_AUTHORIZED_KEY__, __HOST_OS__, __INTEL_BASE_URL__, __ENVIRONMENT__
+# NEVER embed secrets (TUNNEL_TOKEN, CF_ACCESS_CLIENT_SECRET, HMAC keys) here.
+
+hostname: __NODE_ID__
+fqdn: __NODE_ID__.internal
+manage_etc_hosts: true
+timezone: UTC
+
+users:
+  - name: titanhold
+    gecos: TitanHold-Dev Operator
+    shell: /bin/bash
+    groups: [sudo]
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    lock_passwd: true
+    ssh_authorized_keys:
+      - __SSH_AUTHORIZED_KEY__
+
+ssh_pwauth: false
+disable_root: true
+package_update: true
+package_upgrade: false
+
+write_files:
+  - path: /etc/titanhold-dev/node-meta.json
+    permissions: "0644"
+    owner: root:root
+    content: |
+      {
+        "node_id": "__NODE_ID__",
+        "host_os": "__HOST_OS__",
+        "environment": "__ENVIRONMENT__",
+        "intel_base_url": "__INTEL_BASE_URL__"
+      }
+  - path: /etc/ssh/sshd_config.d/99-titanhold-dev.conf
+    permissions: "0644"
+    owner: root:root
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
+      AllowAgentForwarding no
+      X11Forwarding no
+
+runcmd:
+  - ["install", "-d", "-m", "0750", "-o", "root", "-g", "titanhold", "/etc/titanhold-dev"]
+  - ["install", "-d", "-m", "0700", "-o", "root", "-g", "root", "/var/lib/titanhold-dev/spool"]
+  - ["systemctl", "reload", "ssh"]
+  - ["loginctl", "enable-linger", "titanhold"]

@@ -1,0 +1,577 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::Utc;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use titanhold_intel_proto::{
+    AntigravityStatus, CloudflareTunnelStatus, HeartbeatPayload, HypervisorKind, NodeIdentity,
+    ServiceHealth, SystemMetrics, PROTOCOL_VERSION,
+};
+use tokio::process::Command;
+
+use crate::config::NodeConfig;
+use crate::AGENT_VERSION;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Result of a single readiness check in `titanhold-devd doctor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorCheck {
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+/// Aggregate local readiness report produced by `titanhold-devd doctor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorReport {
+    pub hypervisor: HypervisorKind,
+    pub arch: String,
+    pub tpm2_present: bool,
+    pub secure_boot_enabled: Option<bool>,
+    pub checks: Vec<DoctorCheck>,
+    pub all_required_ok: bool,
+}
+
+/// Detects the underlying hypervisor from DMI vendor/product strings and `/proc/cpuinfo`.
+pub fn detect_hypervisor_from_facts(
+    sys_vendor: Option<&str>,
+    product_name: Option<&str>,
+    cpuinfo: Option<&str>,
+) -> HypervisorKind {
+    let vendor = sys_vendor.unwrap_or_default().to_ascii_lowercase();
+    let product = product_name.unwrap_or_default().to_ascii_lowercase();
+    let cpu = cpuinfo.unwrap_or_default().to_ascii_lowercase();
+    let has_cpu_token = |token: &str| cpu.split_whitespace().any(|t| t == token);
+
+    if (vendor.contains("microsoft") && product.contains("virtual machine"))
+        || has_cpu_token("hyperv")
+    {
+        return HypervisorKind::HyperV;
+    }
+
+    if (vendor.contains("apple") && product.contains("virtualization"))
+        || product.contains("apple virtualization")
+    {
+        return HypervisorKind::AppleVz;
+    }
+
+    if vendor.contains("kvm") || product.contains("kvm") {
+        return HypervisorKind::Kvm;
+    }
+
+    if vendor.contains("qemu") || product.contains("qemu") {
+        if has_cpu_token("kvm") {
+            return HypervisorKind::Kvm;
+        }
+        return HypervisorKind::Qemu;
+    }
+
+    HypervisorKind::Unknown
+}
+
+/// Parses whole seconds from `/proc/uptime`.
+pub fn parse_proc_uptime(raw: &str) -> Option<u64> {
+    let first = raw.split_whitespace().next()?;
+    let secs = first.parse::<f64>().ok()?;
+    if secs.is_finite() && secs >= 0.0 {
+        Some(secs.floor() as u64)
+    } else {
+        None
+    }
+}
+
+/// Parses 1-, 5-, and 15-minute load averages from `/proc/loadavg`.
+pub fn parse_proc_loadavg(raw: &str) -> Option<(f64, f64, f64)> {
+    let mut parts = raw.split_whitespace();
+    let l1 = parts.next()?.parse::<f64>().ok()?;
+    let l5 = parts.next()?.parse::<f64>().ok()?;
+    let l15 = parts.next()?.parse::<f64>().ok()?;
+    Some((l1, l5, l15))
+}
+
+/// Parses `MemTotal` and `MemAvailable` (in bytes) from `/proc/meminfo`.
+pub fn parse_proc_meminfo(raw: &str) -> (u64, u64) {
+    let mut total_kb = 0u64;
+    let mut avail_kb = 0u64;
+
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            if let Some(v) = rest.split_whitespace().next() {
+                total_kb = v.parse::<u64>().unwrap_or(0);
+            }
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            if let Some(v) = rest.split_whitespace().next() {
+                avail_kb = v.parse::<u64>().unwrap_or(0);
+            }
+        }
+    }
+
+    (total_kb.saturating_mul(1024), avail_kb.saturating_mul(1024))
+}
+
+/// Parses `df -Pk <path>` output into `(total_bytes, avail_bytes)` without unsafe FFI.
+pub fn parse_df_k_output(raw: &str) -> Option<(u64, u64)> {
+    let data_line = raw.lines().nth(1)?;
+    let cols: Vec<&str> = data_line.split_whitespace().collect();
+    if cols.len() < 4 {
+        return None;
+    }
+    let total_kb = cols[1].parse::<u64>().ok()?;
+    let avail_kb = cols[3].parse::<u64>().ok()?;
+    Some((total_kb.saturating_mul(1024), avail_kb.saturating_mul(1024)))
+}
+
+/// Extracts `cloudflared_tunnel_ha_connections` from a Prometheus `/metrics` body.
+pub fn parse_cloudflared_ha_connections(prometheus_body: &str) -> Option<u32> {
+    for line in prometheus_body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("cloudflared_tunnel_ha_connections") {
+            let value_str = if let Some(after_labels) = rest.split('}').nth(1) {
+                after_labels.trim()
+            } else if rest.starts_with(char::is_whitespace) {
+                rest.trim()
+            } else {
+                continue;
+            };
+            if let Ok(parsed) = value_str.parse::<f64>() {
+                if parsed.is_finite() && parsed >= 0.0 {
+                    return Some(parsed.round() as u32);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses a 5-byte Linux efivars `SecureBoot-*` payload (4-byte attributes + 1-byte boolean).
+pub fn parse_efi_secure_boot_var(bytes: &[u8]) -> Option<bool> {
+    if bytes.len() < 5 {
+        return None;
+    }
+    match bytes[4] {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// Returns true if `git --version` output indicates Git 2.41 or newer (SHA-256 object format support).
+pub fn parse_git_sha256_capable(version_output: &str) -> bool {
+    let token = version_output
+        .split_whitespace()
+        .find(|part| part.chars().next().is_some_and(|c| c.is_ascii_digit()));
+    let Some(ver) = token else {
+        return false;
+    };
+    let mut nums = ver.split('.');
+    let major = nums.next().and_then(|s| s.parse::<u32>().ok());
+    let minor = nums.next().and_then(|s| {
+        let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse::<u32>().ok()
+    });
+    match (major, minor) {
+        (Some(maj), Some(min)) => maj > 2 || (maj == 2 && min >= 41),
+        _ => false,
+    }
+}
+
+/// Collects a full live heartbeat snapshot inside the guest VM.
+pub async fn collect_snapshot(cfg: &NodeConfig, seq: u64, spool_depth: usize) -> HeartbeatPayload {
+    let hypervisor = detect_hypervisor_live();
+    let hostname = read_hostname().await;
+    let tpm2_present = Path::new("/dev/tpmrm0").exists() || Path::new("/dev/tpm0").exists();
+    let secure_boot_enabled = read_efi_secure_boot();
+
+    let uptime_secs = fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|raw| parse_proc_uptime(&raw));
+    let (load_avg_1m, load_avg_5m, load_avg_15m) = fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|raw| parse_proc_loadavg(&raw))
+        .map(|(a, b, c)| (Some(a), Some(b), Some(c)))
+        .unwrap_or((None, None, None));
+    let (mem_total_bytes, mem_available_bytes) = fs::read_to_string("/proc/meminfo")
+        .ok()
+        .map(|raw| parse_proc_meminfo(&raw))
+        .unwrap_or((0, 0));
+
+    let (root_disk_total_bytes, root_disk_avail_bytes) = query_disk_usage(Path::new("/"))
+        .await
+        .map(|(t, a)| (Some(t), Some(a)))
+        .unwrap_or((None, None));
+    let workspace_disk_avail_bytes = if cfg.workspace_path.exists() {
+        query_disk_usage(&cfg.workspace_path).await.map(|(_, a)| a)
+    } else {
+        None
+    };
+
+    let cf_service = probe_cloudflared_service().await;
+    let (metrics_reachable, ha_connections) =
+        probe_cloudflared_metrics(&cfg.cloudflared_metrics_url).await;
+    let ssh_ca_configured = cfg.ssh_ca_path.is_file();
+
+    let agy_version = run_command_stdout("agy", &["--version"])
+        .await
+        .map(|s| s.lines().next().unwrap_or_default().trim().to_string())
+        .filter(|s| !s.is_empty());
+    let agy_installed = agy_version.is_some() || find_agy_user_binary(&cfg.agy_user).is_some();
+    let remote_control_daemon_state = probe_agy_daemon_service(&cfg.agy_user).await;
+    let remote_control_instance_name = read_agy_instance_name(&cfg.agy_user);
+    let sdk_venv_ready = cfg.agy_sdk_python.is_file();
+    let git_sha256_capable = run_command_stdout("git", &["--version"])
+        .await
+        .is_some_and(|out| parse_git_sha256_capable(&out));
+    let active_agy_processes = run_command_stdout("pgrep", &["-fc", "(^|/)agy( |$)"])
+        .await
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+
+    HeartbeatPayload {
+        schema_version: PROTOCOL_VERSION.to_string(),
+        seq,
+        sent_at: Utc::now(),
+        agent_version: AGENT_VERSION.to_string(),
+        identity: NodeIdentity {
+            node_id: cfg.node_id.clone(),
+            hostname,
+            environment: cfg.environment.clone(),
+            hypervisor,
+            host_os: cfg.host_os,
+            arch: std::env::consts::ARCH.to_string(),
+            tpm2_present,
+            secure_boot_enabled,
+        },
+        system: SystemMetrics {
+            uptime_secs,
+            load_avg_1m,
+            load_avg_5m,
+            load_avg_15m,
+            mem_total_bytes,
+            mem_available_bytes,
+            root_disk_total_bytes,
+            root_disk_avail_bytes,
+            workspace_disk_avail_bytes,
+        },
+        cloudflare: CloudflareTunnelStatus {
+            service_state: cf_service,
+            metrics_reachable,
+            ha_connections,
+            ssh_ca_configured,
+        },
+        antigravity: AntigravityStatus {
+            agy_installed,
+            agy_version,
+            remote_control_daemon_state,
+            remote_control_instance_name,
+            sdk_venv_ready,
+            git_sha256_capable,
+            active_agy_processes,
+        },
+        spool_depth,
+    }
+}
+
+/// Runs local readiness checks for hypervisor integration, tooling, and Antigravity runtime.
+pub async fn run_doctor(cfg: Option<&NodeConfig>) -> DoctorReport {
+    let hypervisor = detect_hypervisor_live();
+    let tpm2_present = Path::new("/dev/tpmrm0").exists() || Path::new("/dev/tpm0").exists();
+    let secure_boot_enabled = read_efi_secure_boot();
+
+    let mut checks = Vec::new();
+
+    checks.push(DoctorCheck {
+        name: "git_sha256".to_string(),
+        ok: run_command_stdout("git", &["--version"])
+            .await
+            .is_some_and(|v| parse_git_sha256_capable(&v)),
+        detail: run_command_stdout("git", &["--version"])
+            .await
+            .map(|v| v.trim().to_string())
+            .unwrap_or_else(|| "git not found".to_string()),
+    });
+
+    for (name, program, args) in [
+        ("rustc", "rustc", vec!["--version"]),
+        ("python3", "python3", vec!["--version"]),
+        ("node", "node", vec!["--version"]),
+        ("cf_cli", "cf", vec!["--version"]),
+        ("cloudflared", "cloudflared", vec!["--version"]),
+        ("agy_cli", "agy", vec!["--version"]),
+    ] {
+        let out = run_command_stdout(program, &args).await;
+        checks.push(DoctorCheck {
+            name: name.to_string(),
+            ok: out.is_some(),
+            detail: out
+                .map(|s| s.lines().next().unwrap_or_default().trim().to_string())
+                .unwrap_or_else(|| format!("{program} not installed on PATH")),
+        });
+    }
+
+    if let Some(c) = cfg {
+        checks.push(DoctorCheck {
+            name: "ssh_ca".to_string(),
+            ok: c.ssh_ca_path.is_file(),
+            detail: format!(
+                "{} (present={})",
+                c.ssh_ca_path.display(),
+                c.ssh_ca_path.is_file()
+            ),
+        });
+        checks.push(DoctorCheck {
+            name: "sdk_venv".to_string(),
+            ok: c.agy_sdk_python.is_file(),
+            detail: format!(
+                "{} (present={})",
+                c.agy_sdk_python.display(),
+                c.agy_sdk_python.is_file()
+            ),
+        });
+    }
+
+    let required_names = ["git_sha256", "rustc", "python3", "node"];
+    let all_required_ok = checks
+        .iter()
+        .filter(|chk| required_names.contains(&chk.name.as_str()))
+        .all(|chk| chk.ok);
+
+    DoctorReport {
+        hypervisor,
+        arch: std::env::consts::ARCH.to_string(),
+        tpm2_present,
+        secure_boot_enabled,
+        checks,
+        all_required_ok,
+    }
+}
+
+fn detect_hypervisor_live() -> HypervisorKind {
+    let sys_vendor = fs::read_to_string("/sys/class/dmi/id/sys_vendor").ok();
+    let product_name = fs::read_to_string("/sys/class/dmi/id/product_name").ok();
+    let cpuinfo = fs::read_to_string("/proc/cpuinfo").ok();
+    detect_hypervisor_from_facts(
+        sys_vendor.as_deref(),
+        product_name.as_deref(),
+        cpuinfo.as_deref(),
+    )
+}
+
+fn read_efi_secure_boot() -> Option<bool> {
+    let dir = fs::read_dir("/sys/firmware/efi/efivars").ok()?;
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        if let Some(text) = name.to_str() {
+            if text.starts_with("SecureBoot-") {
+                let bytes = fs::read(entry.path()).ok()?;
+                return parse_efi_secure_boot_var(&bytes);
+            }
+        }
+    }
+    None
+}
+
+async fn read_hostname() -> String {
+    if let Ok(raw) = fs::read_to_string("/etc/hostname") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    run_command_stdout("hostname", &[])
+        .await
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+async fn query_disk_usage(path: &Path) -> Option<(u64, u64)> {
+    let path_str = path.to_str()?;
+    let raw = run_command_stdout("df", &["-Pk", path_str]).await?;
+    parse_df_k_output(&raw)
+}
+
+async fn probe_cloudflared_service() -> ServiceHealth {
+    let primary = probe_systemd_unit("titanhold-cloudflared.service", false, None).await;
+    if primary != ServiceHealth::NotInstalled && primary != ServiceHealth::Unknown {
+        return primary;
+    }
+    probe_systemd_unit("cloudflared.service", false, None).await
+}
+
+async fn probe_agy_daemon_service(agy_user: &str) -> ServiceHealth {
+    probe_systemd_unit("antigravity-cli-daemon.service", true, Some(agy_user)).await
+}
+
+async fn probe_systemd_unit(unit: &str, user_scope: bool, user: Option<&str>) -> ServiceHealth {
+    let mut cmd = Command::new("systemctl");
+    if user_scope {
+        cmd.arg("--user");
+        if let Some(u) = user {
+            cmd.arg(format!("--machine={u}@.host"));
+        }
+    }
+    cmd.args(["is-active", unit]);
+
+    let Ok(Ok(output)) = tokio::time::timeout(PROBE_TIMEOUT, cmd.output()).await else {
+        return ServiceHealth::Unknown;
+    };
+
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    match state.as_str() {
+        "active" => ServiceHealth::Active,
+        "inactive" | "deactivating" => ServiceHealth::Inactive,
+        "failed" => ServiceHealth::Failed,
+        "" => ServiceHealth::Unknown,
+        _ => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("could not be found") {
+                ServiceHealth::NotInstalled
+            } else {
+                ServiceHealth::Unknown
+            }
+        }
+    }
+}
+
+async fn probe_cloudflared_metrics(metrics_url: &str) -> (bool, Option<u32>) {
+    let Ok(client) = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(PROBE_TIMEOUT)
+        .build()
+    else {
+        return (false, None);
+    };
+
+    let Ok(resp) = client.get(metrics_url).send().await else {
+        return (false, None);
+    };
+    if !resp.status().is_success() {
+        return (false, None);
+    }
+
+    match resp.text().await {
+        Ok(body) => (true, parse_cloudflared_ha_connections(&body)),
+        Err(_) => (false, None),
+    }
+}
+
+fn find_agy_user_binary(agy_user: &str) -> Option<PathBuf> {
+    let candidate = PathBuf::from(format!("/home/{agy_user}/.local/bin/agy"));
+    candidate.is_file().then_some(candidate)
+}
+
+fn read_agy_instance_name(agy_user: &str) -> Option<String> {
+    let config_path = PathBuf::from(format!("/home/{agy_user}/.gemini/config/config.json"));
+    let raw = fs::read_to_string(config_path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    json.get("cliRemoteControlHostname")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+pub(crate) async fn run_command_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let output = tokio::time::timeout(PROBE_TIMEOUT, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_supported_hypervisors() {
+        assert_eq!(
+            detect_hypervisor_from_facts(
+                Some("Microsoft Corporation"),
+                Some("Virtual Machine"),
+                None,
+            ),
+            HypervisorKind::HyperV
+        );
+        assert_eq!(
+            detect_hypervisor_from_facts(None, None, Some("flags : fpu hypervisor hyperv")),
+            HypervisorKind::HyperV
+        );
+        assert_eq!(
+            detect_hypervisor_from_facts(
+                Some("Apple Inc."),
+                Some("Apple Virtualization Generic Platform"),
+                None,
+            ),
+            HypervisorKind::AppleVz
+        );
+        assert_eq!(
+            detect_hypervisor_from_facts(Some("QEMU"), Some("Standard PC"), Some("flags: kvm")),
+            HypervisorKind::Kvm
+        );
+        assert_eq!(
+            detect_hypervisor_from_facts(Some("QEMU"), Some("Standard PC"), None),
+            HypervisorKind::Qemu
+        );
+        assert_eq!(
+            detect_hypervisor_from_facts(Some("Dell Inc."), Some("Precision"), None),
+            HypervisorKind::Unknown
+        );
+        assert_eq!(
+            detect_hypervisor_from_facts(
+                Some("Cloud Hypervisor"),
+                Some("cloud-hypervisor"),
+                Some("flags : fpu hypervisor"),
+            ),
+            HypervisorKind::Unknown
+        );
+    }
+
+    #[test]
+    fn parses_proc_and_df_metrics() {
+        assert_eq!(parse_proc_uptime("12345.67 45678.90\n"), Some(12345));
+        assert_eq!(
+            parse_proc_loadavg("0.15 0.25 0.35 1/240 999\n"),
+            Some((0.15, 0.25, 0.35))
+        );
+        let meminfo =
+            "MemTotal:       8192000 kB\nMemFree:        100000 kB\nMemAvailable:   6144000 kB\n";
+        assert_eq!(
+            parse_proc_meminfo(meminfo),
+            (8_192_000 * 1024, 6_144_000 * 1024)
+        );
+        let df_out = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 67108864 16777216 50331648 25% /\n";
+        assert_eq!(
+            parse_df_k_output(df_out),
+            Some((67_108_864 * 1024, 50_331_648 * 1024))
+        );
+    }
+
+    #[test]
+    fn parses_cloudflared_metrics_efi_and_git_version() {
+        let prom = "# HELP cloudflared_tunnel_ha_connections Number of active HA connections\ncloudflared_tunnel_ha_connections 4\n";
+        assert_eq!(parse_cloudflared_ha_connections(prom), Some(4));
+
+        let labeled = "cloudflared_tunnel_ha_connections{region=\"yyz\"} 2\n";
+        assert_eq!(parse_cloudflared_ha_connections(labeled), Some(2));
+
+        assert_eq!(parse_efi_secure_boot_var(&[6, 0, 0, 0, 1]), Some(true));
+        assert_eq!(parse_efi_secure_boot_var(&[6, 0, 0, 0, 0]), Some(false));
+        assert_eq!(parse_efi_secure_boot_var(&[6, 0, 0]), None);
+
+        assert!(parse_git_sha256_capable("git version 2.41.0"));
+        assert!(parse_git_sha256_capable("git version 2.56.1"));
+        assert!(parse_git_sha256_capable("git version 3.0.0"));
+        assert!(!parse_git_sha256_capable("git version 2.40.9"));
+        assert!(!parse_git_sha256_capable("git version 1.9.5"));
+    }
+}

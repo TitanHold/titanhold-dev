@@ -1,0 +1,30 @@
+[Unit]
+Description=TitanHold-Dev Management and Telemetry Daemon (TitanHold-Intel)
+After=network-online.target titanhold-cloudflared.service
+Wants=network-online.target
+ConditionPathExists=/etc/titanhold-dev/node.toml
+
+[Service]
+Type=simple
+# CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, and optional TITANHOLD_INTEL_HMAC_KEY
+# are loaded from /etc/titanhold-dev/secrets.env (mode 0600).
+EnvironmentFile=-/etc/titanhold-dev/secrets.env
+ExecStart=/usr/local/bin/titanhold-devd run --config /etc/titanhold-dev/node.toml
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=15s
+
+# Sandboxing (ReadWritePaths scoped exclusively to /var/lib/titanhold-dev)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/titanhold-dev
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

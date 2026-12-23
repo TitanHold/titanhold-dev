@@ -1,0 +1,19 @@
+# TitanHold-Dev Node Configuration Example
+# Copy to /etc/titanhold-dev/node.toml (mode 0640, root:titanhold).
+# NEVER store secrets in this file — place credentials in /etc/titanhold-dev/secrets.env (mode 0600).
+
+node_id = "titanhold-hv-01"
+environment = "dev"
+host_os = "windows"
+intel_base_url = "https://intel.titanhold.example"
+allow_insecure_loopback = false
+heartbeat_interval_secs = 60
+request_timeout_secs = 15
+spool_dir = "/var/lib/titanhold-dev/spool"
+max_spool_entries = 256
+workspace_path = "/home/titanhold"
+cloudflared_metrics_url = "http://127.0.0.1:20241/metrics"
+ssh_ca_path = "/etc/ssh/cloudflare_ssh_ca.pub"
+agy_user = "titanhold"
+agy_sdk_python = "/opt/titanhold-dev/venv/bin/python"
+directives_enabled = true

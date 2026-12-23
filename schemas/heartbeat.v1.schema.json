@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://titanhold.internal/schemas/titanhold-intel/heartbeat.v1.schema.json",
+  "title": "TitanHold-Intel Dev Node Heartbeat v1",
+  "description": "Periodic heartbeat payload posted by titanhold-devd to POST /api/v1/dev-nodes/{node_id}/heartbeat.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "seq",
+    "sent_at",
+    "agent_version",
+    "identity",
+    "system",
+    "cloudflare",
+    "antigravity",
+    "spool_depth"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "titanhold-intel.dev-node.v1"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "agent_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node_id",
+        "hostname",
+        "environment",
+        "hypervisor",
+        "host_os",
+        "arch",
+        "tpm2_present",
+        "secure_boot_enabled"
+      ],
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$",
+          "minLength": 2,
+          "maxLength": 63
+        },
+        "hostname": {
+          "type": "string",
+          "minLength": 1
+        },
+        "environment": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hypervisor": {
+          "type": "string",
+          "enum": ["hyper_v", "kvm", "apple_vz", "qemu", "unknown"]
+        },
+        "host_os": {
+          "type": "string",
+          "enum": ["windows", "linux", "mac_os", "unknown"]
+        },
+        "arch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tpm2_present": {
+          "type": "boolean"
+        },
+        "secure_boot_enabled": {
+          "type": ["boolean", "null"]
+        }
+      }
+    },
+    "system": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uptime_secs",
+        "load_avg_1m",
+        "load_avg_5m",
+        "load_avg_15m",
+        "mem_total_bytes",
+        "mem_available_bytes",
+        "root_disk_total_bytes",
+        "root_disk_avail_bytes",
+        "workspace_disk_avail_bytes"
+      ],
+      "properties": {
+        "uptime_secs": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "load_avg_1m": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "load_avg_5m": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "load_avg_15m": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "mem_total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mem_available_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "root_disk_total_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "root_disk_avail_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "workspace_disk_avail_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        }
+      }
+    },
+    "cloudflare": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "service_state",
+        "metrics_reachable",
+        "ha_connections",
+        "ssh_ca_configured"
+      ],
+      "properties": {
+        "service_state": {
+          "$ref": "#/$defs/serviceHealth"
+        },
+        "metrics_reachable": {
+          "type": "boolean"
+        },
+        "ha_connections": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "ssh_ca_configured": {
+          "type": "boolean"
+        }
+      }
+    },
+    "antigravity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agy_installed",
+        "agy_version",
+        "remote_control_daemon_state",
+        "remote_control_instance_name",
+        "sdk_venv_ready",
+        "git_sha256_capable",
+        "active_agy_processes"
+      ],
+      "properties": {
+        "agy_installed": {
+          "type": "boolean"
+        },
+        "agy_version": {
+          "type": ["string", "null"]
+        },
+        "remote_control_daemon_state": {
+          "$ref": "#/$defs/serviceHealth"
+        },
+        "remote_control_instance_name": {
+          "type": ["string", "null"]
+        },
+        "sdk_venv_ready": {
+          "type": "boolean"
+        },
+        "git_sha256_capable": {
+          "type": "boolean"
+        },
+        "active_agy_processes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "spool_depth": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "$defs": {
+    "serviceHealth": {
+      "type": "string",
+      "enum": ["active", "inactive", "failed", "not_installed", "unknown"]
+    }
+  }
+}
