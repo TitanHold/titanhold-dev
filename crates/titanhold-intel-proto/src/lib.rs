@@ -1,13 +1,20 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Canonical schema and wire-protocol identifier for TitanHold-Dev node messages.
-pub const PROTOCOL_VERSION: &str = "titanhold-intel.dev-node.v1";
+/// Canonical wire-protocol identifier matching the live TitanHold-Intel ops hub contract.
+pub const PROTOCOL_VERSION: &str = "titanhold-intel.ops-hub.v1";
+
+/// Default production TitanHold-Intel base URL behind Cloudflare Access.
+pub const DEFAULT_OPS_BASE_URL: &str = "https://ops.titanhold.ca";
+
+/// Maximum length accepted by TitanHold-Intel `paired_agents.host_summary`.
+pub const MAX_HOST_SUMMARY_CHARS: usize = 140;
 
 /// HTTP header carrying the protocol version identifier.
 pub const HEADER_PROTOCOL: &str = "X-TitanHold-Protocol";
@@ -31,22 +38,27 @@ const SENSITIVE_KEY_SUBSTRINGS: &[&str] = &[
     "cookie",
     "private_key",
     "credential",
+    "agent_key",
+    "pairing_code",
 ];
 
 /// Errors returned when validating protocol primitives.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ProtoError {
-    #[error("node_id must be 2..=63 ASCII lowercase alphanumeric characters or hyphens")]
+    #[error("node_id must be 2..=63 ASCII lowercase alphanumeric characters, dots, underscores, or hyphens")]
     InvalidNodeIdLength,
     #[error("node_id must start and end with an ASCII lowercase letter or digit")]
     InvalidNodeIdBoundary,
-    #[error("node_id contains invalid character '{0}'; only [a-z0-9-] are allowed")]
+    #[error("node_id must not contain '..'")]
+    InvalidNodeIdSequence,
+    #[error("node_id contains invalid character '{0}'; only [a-z0-9._-] are allowed")]
     InvalidNodeIdChar(char),
 }
 
-/// Validates a node identifier so it is safe for URL paths, filenames, and hostnames.
+/// Validates a node/agent identifier matching TitanHold-Intel's `AGENT_ID_RE`.
 ///
-/// Allowed format: `^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$` (length 2..=63, no trailing hyphen).
+/// Allowed format: length `2..=63`, starts and ends with `[a-z0-9]`, interior chars `[a-z0-9._-]`,
+/// and no `".."` sequence.
 pub fn validate_node_id(id: &str) -> Result<(), ProtoError> {
     let len = id.len();
     if !(2..=63).contains(&len) {
@@ -58,8 +70,12 @@ pub fn validate_node_id(id: &str) -> Result<(), ProtoError> {
         return Err(ProtoError::InvalidNodeIdBoundary);
     }
 
+    if id.contains("..") {
+        return Err(ProtoError::InvalidNodeIdSequence);
+    }
+
     for ch in id.chars() {
-        if !(ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-') {
+        if !(ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-')) {
             return Err(ProtoError::InvalidNodeIdChar(ch));
         }
     }
@@ -86,7 +102,9 @@ pub fn sanitize_attributes(attrs: &mut BTreeMap<String, String>) -> usize {
         let trimmed_value = value.trim();
         let value_sensitive = trimmed_value.starts_with("eyJ")
             || trimmed_value.starts_with("cf_")
-            || trimmed_value.starts_with("sk-");
+            || trimmed_value.starts_with("sk-")
+            || trimmed_value.starts_with("thp_")
+            || trimmed_value.starts_with("thk_");
 
         if (key_sensitive || value_sensitive) && value != REDACTED_VALUE {
             *value = REDACTED_VALUE.to_string();
@@ -95,6 +113,412 @@ pub fn sanitize_attributes(attrs: &mut BTreeMap<String, String>) -> usize {
     }
 
     redacted
+}
+
+/// Harness types accepted by live TitanHold-Intel (`agent_pairing_codes` / `paired_agents`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HarnessType {
+    Agy,
+    AntigravitySdk,
+    GeminiCli,
+    GeminiApi,
+    Claude,
+    Opencode,
+    Hermes,
+    Cli,
+}
+
+/// Model families accepted by live TitanHold-Intel for cross-family Phoebe verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelFamily {
+    Google,
+    Anthropic,
+    Openai,
+    OpenWeights,
+    Other,
+}
+
+/// Harness availability statuses stored in TitanHold-Intel `paired_agents.status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStatus {
+    Online,
+    Idle,
+    Busy,
+    Offline,
+    Revoked,
+}
+
+/// Task categories accepted by TitanHold-Intel `agent_tasks.task_kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Build,
+    Fix,
+    Research,
+    Verify,
+    Ops,
+}
+
+/// Task report statuses accepted by `POST /api/actions` (`report_task_progress`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskReportStatus {
+    InProgress,
+    Done,
+    Blocked,
+    ReviewNeeded,
+    Released,
+    Failed,
+}
+
+/// Standard `0600 ~/.config/titanhold/access-token-mcp.json` schema.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessTokenFile {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+impl fmt::Debug for AccessTokenFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccessTokenFile")
+            .field("client_id", &REDACTED_VALUE)
+            .field("client_secret", &REDACTED_VALUE)
+            .finish()
+    }
+}
+
+/// Standard `0600 ~/.config/titanhold/harness-key.json` schema storing the revocable `thk_*` key.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessCredentials {
+    pub agent_id: String,
+    pub agent_key: String,
+    pub harness_type: HarnessType,
+    pub model_family: ModelFamily,
+}
+
+impl fmt::Debug for HarnessCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessCredentials")
+            .field("agent_id", &self.agent_id)
+            .field("agent_key", &REDACTED_VALUE)
+            .field("harness_type", &self.harness_type)
+            .field("model_family", &self.model_family)
+            .finish()
+    }
+}
+
+/// `POST /api/actions` request redeeming a 15-minute single-use `thp_*` pairing code.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPairRequest {
+    pub action: String,
+    pub pairing_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_summary: Option<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+impl AgentPairRequest {
+    pub fn new(
+        pairing_code: String,
+        host_summary: Option<String>,
+        capabilities: Vec<String>,
+    ) -> Self {
+        Self {
+            action: "agent_pair".to_string(),
+            pairing_code,
+            host_summary,
+            capabilities,
+        }
+    }
+}
+
+impl fmt::Debug for AgentPairRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentPairRequest")
+            .field("action", &self.action)
+            .field("pairing_code", &REDACTED_VALUE)
+            .field("host_summary", &self.host_summary)
+            .field("capabilities", &self.capabilities)
+            .finish()
+    }
+}
+
+/// Pairing result returned once by TitanHold-Intel containing the new `thk_*` agent key.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPairResult {
+    pub agent_id: String,
+    pub agent_key: String,
+    pub key_prefix: String,
+    pub harness_type: HarnessType,
+    pub model_family: ModelFamily,
+    pub capabilities: Vec<String>,
+    pub paired_at_iso: String,
+}
+
+impl fmt::Debug for AgentPairResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentPairResult")
+            .field("agent_id", &self.agent_id)
+            .field("agent_key", &REDACTED_VALUE)
+            .field("key_prefix", &self.key_prefix)
+            .field("harness_type", &self.harness_type)
+            .field("model_family", &self.model_family)
+            .field("capabilities", &self.capabilities)
+            .field("paired_at_iso", &self.paired_at_iso)
+            .finish()
+    }
+}
+
+/// Envelope returned by `POST /api/actions` with `action: "agent_pair"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPairResponse {
+    pub ok: bool,
+    pub paired: AgentPairResult,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// `POST /api/actions` request recording a harness heartbeat on `ops.titanhold.ca`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentHeartbeatRequest {
+    pub action: String,
+    pub agent_id: String,
+    pub agent_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<AgentStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_task_id: Option<String>,
+}
+
+impl AgentHeartbeatRequest {
+    pub fn new(
+        agent_id: String,
+        agent_key: String,
+        status: Option<AgentStatus>,
+        quota_pct: Option<u8>,
+        host_summary: Option<String>,
+        current_task_id: Option<String>,
+    ) -> Self {
+        Self {
+            action: "agent_heartbeat".to_string(),
+            agent_id,
+            agent_key,
+            status,
+            quota_pct,
+            host_summary,
+            current_task_id,
+        }
+    }
+}
+
+impl fmt::Debug for AgentHeartbeatRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentHeartbeatRequest")
+            .field("action", &self.action)
+            .field("agent_id", &self.agent_id)
+            .field("agent_key", &REDACTED_VALUE)
+            .field("status", &self.status)
+            .field("quota_pct", &self.quota_pct)
+            .field("host_summary", &self.host_summary)
+            .field("current_task_id", &self.current_task_id)
+            .finish()
+    }
+}
+
+/// Result object returned inside `AgentHeartbeatResponse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentHeartbeatResult {
+    pub ok: bool,
+    pub agent_id: String,
+    pub status: AgentStatus,
+    pub last_heartbeat_iso: String,
+}
+
+/// Envelope returned by `POST /api/actions` with `action: "agent_heartbeat"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentHeartbeatResponse {
+    pub ok: bool,
+    pub heartbeat: AgentHeartbeatResult,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// `POST /api/actions` request claiming or peeking the next eligible task.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimNextTaskRequest {
+    pub action: String,
+    pub agent_id: String,
+    pub agent_key: String,
+    pub claim: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_ttl_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_kinds: Option<Vec<TaskKind>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privacy_tiers: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_idle_patrol: Option<bool>,
+}
+
+impl ClaimNextTaskRequest {
+    pub fn new(agent_id: String, agent_key: String, claim: bool) -> Self {
+        Self {
+            action: "claim_next_task".to_string(),
+            agent_id,
+            agent_key,
+            claim,
+            lease_ttl_ms: None,
+            task_kinds: None,
+            privacy_tiers: None,
+            allow_idle_patrol: None,
+        }
+    }
+}
+
+impl fmt::Debug for ClaimNextTaskRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClaimNextTaskRequest")
+            .field("action", &self.action)
+            .field("agent_id", &self.agent_id)
+            .field("agent_key", &REDACTED_VALUE)
+            .field("claim", &self.claim)
+            .field("lease_ttl_ms", &self.lease_ttl_ms)
+            .field("task_kinds", &self.task_kinds)
+            .field("privacy_tiers", &self.privacy_tiers)
+            .field("allow_idle_patrol", &self.allow_idle_patrol)
+            .finish()
+    }
+}
+
+/// Envelope returned by `POST /api/actions` with `action: "claim_next_task"`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaimNextTaskResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub task: Option<serde_json::Value>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// `POST /api/actions` request reporting progress, completion, release, or blocker for a task.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportTaskProgressRequest {
+    pub action: String,
+    pub task_id: String,
+    pub agent_id: String,
+    pub agent_key: String,
+    pub status: TaskReportStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_pct: Option<u8>,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_sha64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+}
+
+impl ReportTaskProgressRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        task_id: String,
+        agent_id: String,
+        agent_key: String,
+        status: TaskReportStatus,
+        progress_pct: Option<u8>,
+        summary: String,
+        commit_sha64: Option<String>,
+        pr_url: Option<String>,
+        artifacts: Vec<String>,
+    ) -> Self {
+        Self {
+            action: "report_task_progress".to_string(),
+            task_id,
+            agent_id,
+            agent_key,
+            status,
+            progress_pct,
+            summary,
+            commit_sha64,
+            pr_url,
+            artifacts,
+        }
+    }
+}
+
+impl fmt::Debug for ReportTaskProgressRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReportTaskProgressRequest")
+            .field("action", &self.action)
+            .field("task_id", &self.task_id)
+            .field("agent_id", &self.agent_id)
+            .field("agent_key", &REDACTED_VALUE)
+            .field("status", &self.status)
+            .field("progress_pct", &self.progress_pct)
+            .field("summary", &self.summary)
+            .field("commit_sha64", &self.commit_sha64)
+            .field("pr_url", &self.pr_url)
+            .field("artifacts", &self.artifacts)
+            .finish()
+    }
+}
+
+/// Request body for `POST /watchdog/lease/acquire` (`BuilderWatchdogDO`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchdogAcquireRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<String>,
+    pub vm_name: String,
+    pub project_id: String,
+    pub zone: String,
+    pub owner: String,
+    pub ttl_ms: u64,
+}
+
+/// Request body for `POST /watchdog/lease/heartbeat` (`BuilderWatchdogDO`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchdogHeartbeatRequest {
+    pub lease_id: String,
+    pub ttl_ms: u64,
+}
+
+/// Request body for `POST /watchdog/lease/release` (`BuilderWatchdogDO`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchdogReleaseRequest {
+    pub lease_id: String,
+}
+
+/// Lease record stored inside `BuilderWatchdogDO` SQLite storage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceLease {
+    pub lease_id: String,
+    pub vm_name: String,
+    pub project_id: String,
+    pub zone: String,
+    pub owner: String,
+    pub status: String,
+    pub acquired_at_ms: i64,
+    pub expires_at_ms: i64,
+    pub last_heartbeat_ms: i64,
+}
+
+/// Envelope returned by `POST /watchdog/lease/acquire` and `/heartbeat`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchdogLeaseResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub lease: Option<ResourceLease>,
 }
 
 /// Local hypervisor running a TitanHold-Dev guest VM.
@@ -129,7 +553,7 @@ pub enum ServiceHealth {
     Unknown,
 }
 
-/// Severity levels for telemetry events sent to TitanHold-Intel.
+/// Severity levels for local diagnostic telemetry events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventSeverity {
@@ -139,7 +563,7 @@ pub enum EventSeverity {
     Critical,
 }
 
-/// Category classification for telemetry events.
+/// Category classification for local diagnostic telemetry events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventCategory {
@@ -151,7 +575,7 @@ pub enum EventCategory {
     SystemHealth,
 }
 
-/// Allowlisted remote control directives issued by TitanHold-Intel.
+/// Allowlisted local diagnostic actions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DirectiveAction {
@@ -209,7 +633,7 @@ pub struct AntigravityStatus {
     pub active_agy_processes: u32,
 }
 
-/// Periodic heartbeat payload sent to `POST /api/v1/dev-nodes/{node_id}/heartbeat`.
+/// Complete local diagnostic snapshot sampled inside the guest VM.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeartbeatPayload {
     pub schema_version: String,
@@ -223,23 +647,12 @@ pub struct HeartbeatPayload {
     pub spool_depth: usize,
 }
 
-/// Directive envelope returned by TitanHold-Intel inside a heartbeat response.
+/// Local directive envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlDirective {
     pub directive_id: String,
     pub issued_at: DateTime<Utc>,
     pub action: DirectiveAction,
-}
-
-/// Response body returned by TitanHold-Intel for a heartbeat request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HeartbeatResponse {
-    pub acknowledged: bool,
-    pub server_time: DateTime<Utc>,
-    #[serde(default)]
-    pub next_interval_secs: Option<u64>,
-    #[serde(default)]
-    pub directives: Vec<ControlDirective>,
 }
 
 /// Result structure generated after executing an allowlisted directive.
@@ -253,7 +666,7 @@ pub struct DirectiveReport {
     pub details: BTreeMap<String, String>,
 }
 
-/// Structured telemetry event sent to `POST /api/v1/dev-nodes/{node_id}/events`.
+/// Structured sanitized telemetry event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelemetryEvent {
     pub schema_version: String,
@@ -292,20 +705,77 @@ impl TelemetryEvent {
     }
 }
 
+/// Formats a compact posture string capped to `<= 140` chars for `paired_agents.host_summary`.
+pub fn format_ops_host_summary(snap: &HeartbeatPayload) -> String {
+    let hv = match snap.identity.hypervisor {
+        HypervisorKind::HyperV => "hyper_v",
+        HypervisorKind::Kvm => "kvm",
+        HypervisorKind::AppleVz => "apple_vz",
+        HypervisorKind::Qemu => "qemu",
+        HypervisorKind::Unknown => "unknown",
+    };
+    let os = match snap.identity.host_os {
+        HostOsFamily::Windows => "windows",
+        HostOsFamily::Linux => "linux",
+        HostOsFamily::MacOs => "mac_os",
+        HostOsFamily::Unknown => "unknown",
+    };
+    let sb = match snap.identity.secure_boot_enabled {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "?",
+    };
+    let load = snap
+        .system
+        .load_avg_1m
+        .map(|v| format!("{v:.2}"))
+        .unwrap_or_else(|| "?".to_string());
+    let mem_avail_gb = snap.system.mem_available_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    let mem_total_gb = snap.system.mem_total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    let cf = snap
+        .cloudflare
+        .ha_connections
+        .map(|n| format!("{n}ha"))
+        .unwrap_or_else(|| service_short(snap.cloudflare.service_state).to_string());
+    let agy = service_short(snap.antigravity.remote_control_daemon_state);
+    let tpm = if snap.identity.tpm2_present { "1" } else { "0" };
+
+    let full = format!(
+        "{} ({hv}/{os}; U24.04; tpm2={tpm} sb={sb}; load={load} mem={mem_avail_gb:.1}/{mem_total_gb:.1}G cf={cf} agy={agy})",
+        snap.identity.node_id
+    );
+    truncate_utf8_chars(&full, MAX_HOST_SUMMARY_CHARS)
+}
+
+fn service_short(s: ServiceHealth) -> &'static str {
+    match s {
+        ServiceHealth::Active => "active",
+        ServiceHealth::Inactive => "inactive",
+        ServiceHealth::Failed => "failed",
+        ServiceHealth::NotInstalled => "absent",
+        ServiceHealth::Unknown => "unknown",
+    }
+}
+
+fn truncate_utf8_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    s.chars().take(max_chars).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn validate_node_id_accepts_valid_identifiers() {
+    fn validate_node_id_matches_ops_hub_agent_id_rules() {
         assert!(validate_node_id("dev-win-01").is_ok());
+        assert!(validate_node_id("agy.win_2025").is_ok());
         assert!(validate_node_id("a1").is_ok());
         let max_len = "a".repeat(63);
         assert!(validate_node_id(&max_len).is_ok());
-    }
 
-    #[test]
-    fn validate_node_id_rejects_invalid_identifiers() {
         assert_eq!(validate_node_id(""), Err(ProtoError::InvalidNodeIdLength));
         assert_eq!(validate_node_id("a"), Err(ProtoError::InvalidNodeIdLength));
         let too_long = "a".repeat(64);
@@ -318,7 +788,7 @@ mod tests {
             Err(ProtoError::InvalidNodeIdBoundary)
         );
         assert_eq!(
-            validate_node_id("bad-"),
+            validate_node_id("bad."),
             Err(ProtoError::InvalidNodeIdBoundary)
         );
         assert_eq!(
@@ -326,12 +796,12 @@ mod tests {
             Err(ProtoError::InvalidNodeIdBoundary)
         );
         assert_eq!(
-            validate_node_id("bad/path"),
-            Err(ProtoError::InvalidNodeIdChar('/'))
+            validate_node_id("bad..node"),
+            Err(ProtoError::InvalidNodeIdSequence)
         );
         assert_eq!(
-            validate_node_id("bad_node"),
-            Err(ProtoError::InvalidNodeIdChar('_'))
+            validate_node_id("bad/path"),
+            Err(ProtoError::InvalidNodeIdChar('/'))
         );
     }
 
@@ -340,41 +810,72 @@ mod tests {
         let mut attrs = BTreeMap::new();
         attrs.insert("tunnel_token".to_string(), "raw-secret".to_string());
         attrs.insert("CF_Access_Client_Secret".to_string(), "abc".to_string());
+        attrs.insert("agent_key".to_string(), "raw".to_string());
+        attrs.insert("pairing_code".to_string(), "raw".to_string());
         attrs.insert("password_hint".to_string(), "xyz".to_string());
-        attrs.insert("apiKey".to_string(), "123".to_string());
-        attrs.insert("authorization".to_string(), "Bearer foo".to_string());
-        attrs.insert(
-            "opaque_jwt".to_string(),
-            "eyJhbGciOiJIUzI1NiJ9.payload.sig".to_string(),
-        );
+        attrs.insert("opaque_jwt".to_string(), "eyJhbGciOiJIUzI1NiJ9".to_string());
         attrs.insert("cf_header".to_string(), "cf_123456".to_string());
-        attrs.insert("openai_ref".to_string(), "sk-abcdef".to_string());
+        attrs.insert("api_ref".to_string(), "sk-abcdef".to_string());
+        attrs.insert("pair_ref".to_string(), "thp_0123456789abcdef".to_string());
+        attrs.insert("key_ref".to_string(), "thk_0123456789abcdef".to_string());
         attrs.insert("safe_field".to_string(), "hyper_v".to_string());
 
         let count = sanitize_attributes(&mut attrs);
-        assert_eq!(count, 8);
-        assert_eq!(attrs["tunnel_token"], REDACTED_VALUE);
-        assert_eq!(attrs["CF_Access_Client_Secret"], REDACTED_VALUE);
-        assert_eq!(attrs["password_hint"], REDACTED_VALUE);
-        assert_eq!(attrs["apiKey"], REDACTED_VALUE);
-        assert_eq!(attrs["authorization"], REDACTED_VALUE);
-        assert_eq!(attrs["opaque_jwt"], REDACTED_VALUE);
-        assert_eq!(attrs["cf_header"], REDACTED_VALUE);
-        assert_eq!(attrs["openai_ref"], REDACTED_VALUE);
-        assert_eq!(attrs["safe_field"], "hyper_v");
+        assert_eq!(count, 10);
+        for (k, v) in &attrs {
+            if k == "safe_field" {
+                assert_eq!(v, "hyper_v");
+            } else {
+                assert_eq!(v, REDACTED_VALUE, "key {k} should be redacted");
+            }
+        }
         assert_eq!(sanitize_attributes(&mut attrs), 0);
     }
 
     #[test]
-    fn heartbeat_and_directive_roundtrip_json() {
-        let payload = HeartbeatPayload {
+    fn ops_hub_enums_and_credentials_serialize_and_redact_properly() {
+        assert_eq!(serde_json::to_string(&HarnessType::Agy).unwrap(), "\"agy\"");
+        assert_eq!(
+            serde_json::to_string(&HarnessType::AntigravitySdk).unwrap(),
+            "\"antigravity-sdk\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ModelFamily::OpenWeights).unwrap(),
+            "\"open-weights\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TaskReportStatus::ReviewNeeded).unwrap(),
+            "\"review_needed\""
+        );
+
+        let creds = HarnessCredentials {
+            agent_id: "titanhold-hv-01".to_string(),
+            agent_key: "thk_supersecretvalue".to_string(),
+            harness_type: HarnessType::Agy,
+            model_family: ModelFamily::Google,
+        };
+        let dbg = format!("{creds:?}");
+        assert!(!dbg.contains("thk_supersecretvalue"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let pair_req = AgentPairRequest::new(
+            "thp_secretpairingcode".to_string(),
+            Some("host".to_string()),
+            vec!["rust".to_string()],
+        );
+        assert!(!format!("{pair_req:?}").contains("thp_secretpairingcode"));
+    }
+
+    #[test]
+    fn format_ops_host_summary_respects_140_char_cap() {
+        let snap = HeartbeatPayload {
             schema_version: PROTOCOL_VERSION.to_string(),
-            seq: 42,
+            seq: 1,
             sent_at: Utc::now(),
             agent_version: "0.1.0-alpha.1".to_string(),
             identity: NodeIdentity {
-                node_id: "titanhold-hv-01".to_string(),
-                hostname: "titanhold-hv-01".to_string(),
+                node_id: "a".repeat(63),
+                hostname: "long-host".to_string(),
                 environment: "dev".to_string(),
                 hypervisor: HypervisorKind::HyperV,
                 host_os: HostOsFamily::Windows,
@@ -384,11 +885,11 @@ mod tests {
             },
             system: SystemMetrics {
                 uptime_secs: Some(3600),
-                load_avg_1m: Some(0.15),
-                load_avg_5m: Some(0.10),
-                load_avg_15m: Some(0.08),
-                mem_total_bytes: 8 * 1024 * 1024 * 1024,
-                mem_available_bytes: 6 * 1024 * 1024 * 1024,
+                load_avg_1m: Some(1.23),
+                load_avg_5m: Some(0.50),
+                load_avg_15m: Some(0.25),
+                mem_total_bytes: 16 * 1024 * 1024 * 1024,
+                mem_available_bytes: 12 * 1024 * 1024 * 1024,
                 root_disk_total_bytes: Some(64 * 1024 * 1024 * 1024),
                 root_disk_avail_bytes: Some(48 * 1024 * 1024 * 1024),
                 workspace_disk_avail_bytes: Some(48 * 1024 * 1024 * 1024),
@@ -403,34 +904,15 @@ mod tests {
                 agy_installed: true,
                 agy_version: Some("1.6.0".to_string()),
                 remote_control_daemon_state: ServiceHealth::Active,
-                remote_control_instance_name: Some("titanhold-hv-01".to_string()),
+                remote_control_instance_name: Some("node".to_string()),
                 sdk_venv_ready: true,
                 git_sha256_capable: true,
                 active_agy_processes: 1,
             },
             spool_depth: 0,
         };
-
-        let encoded = serde_json::to_string(&payload).expect("serialize heartbeat");
-        let decoded: HeartbeatPayload =
-            serde_json::from_str(&encoded).expect("deserialize heartbeat");
-        assert_eq!(decoded, payload);
-        assert!(encoded.contains("\"hyper_v\""));
-
-        let response = HeartbeatResponse {
-            acknowledged: true,
-            server_time: Utc::now(),
-            next_interval_secs: Some(60),
-            directives: vec![ControlDirective {
-                directive_id: "dir-001".to_string(),
-                issued_at: Utc::now(),
-                action: DirectiveAction::VerifyToolchain,
-            }],
-        };
-        let resp_json = serde_json::to_string(&response).expect("serialize response");
-        assert!(resp_json.contains("\"type\":\"verify_toolchain\""));
-        let decoded_resp: HeartbeatResponse =
-            serde_json::from_str(&resp_json).expect("deserialize response");
-        assert_eq!(decoded_resp, response);
+        let summary = format_ops_host_summary(&snap);
+        assert!(summary.chars().count() <= MAX_HOST_SUMMARY_CHARS);
+        assert!(summary.starts_with(&"a".repeat(63)));
     }
 }

@@ -1,39 +1,44 @@
 ---
 name: cloudflare-tunnel-onboarding
 description: >-
-  Onboards a TitanHold-Dev guest VM to Cloudflare Tunnel and Cloudflare Access
-  Service Tokens with zero inbound LAN ports and optional SSH CA trust.
-  Use when generating tunnel/service-token credentials, running enroll-node.sh,
-  or debugging 302 Access redirects or cloudflared metrics.
+  Onboards a TitanHold-Dev guest VM to Cloudflare Tunnel, Cloudflare Access
+  Service Tokens, and live TitanHold-Intel (ops.titanhold.ca) with zero inbound
+  LAN ports and optional SSH CA trust. Use when enrolling a VM, writing 0600
+  credential files, pairing via thp_* codes, or debugging 302 Access redirects.
 ---
 
-# Cloudflare Tunnel & Access Onboarding
+# Cloudflare Tunnel & `ops.titanhold.ca` Onboarding
 
-Use the `cf` CLI (not Wrangler) when inspecting or managing Cloudflare resources for TitanHold-Dev.
+Use the `cf` CLI (not Wrangler) when inspecting Cloudflare resources; do **not** modify live `titanhold-intel` Worker or Access settings without explicit owner approval.
 
 ## Prerequisites
 
-- A remotely managed, token-based Cloudflare Tunnel created for the node (`TUNNEL_TOKEN`).
-- A Cloudflare Access Service Token (`CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`) bound via a **reusable `Service Auth` policy** (not an `Allow` policy) on the `TitanHold-Intel` ingestion application.
-- Optional: Cloudflare SSH CA public key if using Zero Trust Infrastructure Access short-lived SSH certificates.
+- A remotely managed, token-based Cloudflare Tunnel (`TUNNEL_TOKEN`).
+- A Cloudflare Access Service Token (`CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`) covered by a `Service Auth` policy on `titanhold-intel-protected` (`https://ops.titanhold.ca`).
+- A 15-minute single-use pairing code (`thp_*`) generated in `https://ops.titanhold.ca/` (**Harnesses & Tasks -> Pair an AI Harness**).
+- Optional: Cloudflare SSH CA public key for Zero Trust Infrastructure Access short-lived SSH certificates.
 
 ## Steps
 
-1. **Never pass secrets on CLI argv or commit them.** Supply `TUNNEL_TOKEN`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`, and optional `TITANHOLD_INTEL_HMAC_KEY` via environment or interactive silent prompts to [enroll-node.sh](../../../guest/scripts/enroll-node.sh):
+1. **Enroll without CLI-argv secrets** using [enroll-node.sh](../../../guest/scripts/enroll-node.sh):
    ```bash
    sudo /opt/titanhold-dev/guest/scripts/enroll-node.sh \
      --node-id <node-id> \
-     --intel-url https://<intel-host> \
+     --intel-url https://ops.titanhold.ca \
      --host-os <windows|linux|mac_os> \
      --environment dev \
      --ssh-ca-file /path/to/cloudflare_ssh_ca.pub
    ```
-2. **Verify permissions**:
-   - `/etc/titanhold-dev/node.toml` is `0640` (`root:titanhold`) and contains no secrets.
-   - `/etc/titanhold-dev/secrets.env` is `0600` (`root:root`).
-3. **Verify tunnel and metrics**:
+   This writes `0640 /etc/titanhold-dev/node.toml`, `0600 /etc/titanhold-dev/secrets.env`, `0600 ~/.config/titanhold/access-token-mcp.json` (via env-fed `jq`, never `--arg`), and zero-secret `0600 ~/.gemini/config/mcp_config.json`.
+2. **Pair and start `titanhold-devd`** as `titanhold`:
    ```bash
-   systemctl status titanhold-cloudflared.service
-   curl -fsS http://127.0.0.1:20241/metrics | grep cloudflared_tunnel_ha_connections
+   titanhold-devd pair --config /etc/titanhold-dev/node.toml
+   sudo systemctl start titanhold-devd.service
    ```
-4. **Verify Access policy behavior**: If `titanhold-devd` logs `UnexpectedRedirect` (`302` to `*.cloudflareaccess.com`), the Access policy is missing a `Service Auth` rule matching the Service Token.
+3. **Verify health**:
+   ```bash
+   systemctl status titanhold-cloudflared.service titanhold-devd.service
+   curl -fsS http://127.0.0.1:20241/metrics | grep cloudflared_tunnel_ha_connections
+   titanhold-devd doctor --config /etc/titanhold-dev/node.toml
+   ```
+4. **Troubleshooting `302` redirects**: If `titanhold-devd` logs `UnexpectedRedirect` (`302` to `*.cloudflareaccess.com`), the Access policy is missing a `Service Auth` rule matching the Service Token.

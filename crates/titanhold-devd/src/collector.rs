@@ -333,6 +333,24 @@ pub async fn run_doctor(cfg: Option<&NodeConfig>) -> DoctorReport {
                 c.agy_sdk_python.is_file()
             ),
         });
+        for (name, path) in [
+            ("access_token_json", &c.access_token_json_path),
+            ("harness_key_json", &c.harness_key_path),
+        ] {
+            let exists = path.is_file();
+            let perms_ok = exists && crate::config::check_restrictive_permissions(path).is_ok();
+            checks.push(DoctorCheck {
+                name: name.to_string(),
+                ok: perms_ok,
+                detail: if !exists {
+                    format!("{} (absent)", path.display())
+                } else if perms_ok {
+                    format!("{} (present, 0600-safe)", path.display())
+                } else {
+                    format!("{} (INSECURE permissions; expected 0600)", path.display())
+                },
+            });
+        }
     }
 
     let required_names = ["git_sha256", "rustc", "python3", "node"];

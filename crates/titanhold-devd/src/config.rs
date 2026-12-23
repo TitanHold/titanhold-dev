@@ -6,13 +6,18 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use titanhold_intel_proto::{validate_node_id, HostOsFamily, ProtoError};
+use titanhold_intel_proto::{
+    validate_node_id, AccessTokenFile, HarnessCredentials, HarnessType, HostOsFamily, ModelFamily,
+    ProtoError, DEFAULT_OPS_BASE_URL,
+};
 use url::Url;
 
 const MIN_HEARTBEAT_INTERVAL_SECS: u64 = 15;
 const MAX_HEARTBEAT_INTERVAL_SECS: u64 = 3600;
+const MIN_WATCHDOG_TTL_SECS: u64 = 900;
+const MAX_WATCHDOG_TTL_SECS: u64 = 86_400;
 
-/// Errors returned while loading or validating node configuration and secrets.
+/// Errors returned while loading or validating node configuration and credentials.
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("failed to read config file {path}: {source}")]
@@ -31,8 +36,10 @@ pub enum ConfigError {
     InvalidNodeId(#[from] ProtoError),
     #[error("invalid intel_base_url '{url}': {reason}")]
     InvalidIntelUrl { url: String, reason: String },
-    #[error("invalid secrets file {path}: {reason}")]
+    #[error("invalid credentials file {path}: {reason}")]
     InvalidSecretsFile { path: PathBuf, reason: String },
+    #[error("failed to save credentials file {path}: {reason}")]
+    WriteCredentials { path: PathBuf, reason: String },
     #[error("missing required secret environment variable: {0}")]
     MissingSecret(&'static str),
     #[error("empty environment name")]
@@ -43,8 +50,8 @@ pub enum ConfigError {
 
 /// Non-secret node configuration loaded from `/etc/titanhold-dev/node.toml`.
 ///
-/// `deny_unknown_fields` rejects accidental secret keys such as `tunnel_token`
-/// or `cf_access_client_secret` placed inside the non-secret config file.
+/// `deny_unknown_fields` rejects accidental secret keys such as `tunnel_token`,
+/// `agent_key`, or `cf_access_client_secret` placed inside the non-secret config file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeConfig {
@@ -52,6 +59,7 @@ pub struct NodeConfig {
     pub environment: String,
     #[serde(default = "default_host_os")]
     pub host_os: HostOsFamily,
+    #[serde(default = "default_intel_base_url")]
     pub intel_base_url: String,
     #[serde(default)]
     pub allow_insecure_loopback: bool,
@@ -75,10 +83,28 @@ pub struct NodeConfig {
     pub agy_sdk_python: PathBuf,
     #[serde(default = "default_directives_enabled")]
     pub directives_enabled: bool,
+    #[serde(default = "default_harness_type")]
+    pub harness_type: HarnessType,
+    #[serde(default = "default_model_family")]
+    pub model_family: ModelFamily,
+    #[serde(default = "default_capabilities")]
+    pub capabilities: Vec<String>,
+    #[serde(default = "default_access_token_json_path")]
+    pub access_token_json_path: PathBuf,
+    #[serde(default = "default_harness_key_path")]
+    pub harness_key_path: PathBuf,
+    #[serde(default)]
+    pub watchdog_enabled: bool,
+    #[serde(default = "default_watchdog_ttl_secs")]
+    pub watchdog_ttl_secs: u64,
 }
 
 fn default_host_os() -> HostOsFamily {
     HostOsFamily::Unknown
+}
+
+fn default_intel_base_url() -> String {
+    DEFAULT_OPS_BASE_URL.to_string()
 }
 
 fn default_heartbeat_interval_secs() -> u64 {
@@ -121,13 +147,51 @@ fn default_directives_enabled() -> bool {
     true
 }
 
+fn default_harness_type() -> HarnessType {
+    HarnessType::Agy
+}
+
+fn default_model_family() -> ModelFamily {
+    ModelFamily::Google
+}
+
+fn default_capabilities() -> Vec<String> {
+    [
+        "cloudflare",
+        "docs",
+        "git",
+        "linux",
+        "node",
+        "ops",
+        "python",
+        "research",
+        "rust",
+        "typescript",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+fn default_access_token_json_path() -> PathBuf {
+    PathBuf::from("/home/titanhold/.config/titanhold/access-token-mcp.json")
+}
+
+fn default_harness_key_path() -> PathBuf {
+    PathBuf::from("/home/titanhold/.config/titanhold/harness-key.json")
+}
+
+fn default_watchdog_ttl_secs() -> u64 {
+    3600
+}
+
 impl Default for NodeConfig {
     fn default() -> Self {
         Self {
             node_id: "titanhold-dev-01".to_string(),
             environment: "dev".to_string(),
             host_os: default_host_os(),
-            intel_base_url: "https://intel.titanhold.example".to_string(),
+            intel_base_url: default_intel_base_url(),
             allow_insecure_loopback: false,
             heartbeat_interval_secs: default_heartbeat_interval_secs(),
             request_timeout_secs: default_request_timeout_secs(),
@@ -139,6 +203,13 @@ impl Default for NodeConfig {
             agy_user: default_agy_user(),
             agy_sdk_python: default_agy_sdk_python(),
             directives_enabled: default_directives_enabled(),
+            harness_type: default_harness_type(),
+            model_family: default_model_family(),
+            capabilities: default_capabilities(),
+            access_token_json_path: default_access_token_json_path(),
+            harness_key_path: default_harness_key_path(),
+            watchdog_enabled: false,
+            watchdog_ttl_secs: default_watchdog_ttl_secs(),
         }
     }
 }
@@ -163,7 +234,7 @@ impl NodeConfig {
         Ok(cfg)
     }
 
-    /// Validates identifiers, URL TLS policy, and clamps interval bounds.
+    /// Validates identifiers, URL TLS policy, and clamps interval and TTL bounds.
     pub fn validate(&mut self) -> Result<(), ConfigError> {
         validate_node_id(&self.node_id)?;
         if self.environment.trim().is_empty() {
@@ -176,6 +247,9 @@ impl NodeConfig {
         self.heartbeat_interval_secs = self
             .heartbeat_interval_secs
             .clamp(MIN_HEARTBEAT_INTERVAL_SECS, MAX_HEARTBEAT_INTERVAL_SECS);
+        self.watchdog_ttl_secs = self
+            .watchdog_ttl_secs
+            .clamp(MIN_WATCHDOG_TTL_SECS, MAX_WATCHDOG_TTL_SECS);
         if self.request_timeout_secs == 0 {
             self.request_timeout_secs = default_request_timeout_secs();
         }
@@ -234,7 +308,33 @@ pub fn validate_intel_url(raw: &str, allow_insecure_loopback: bool) -> Result<()
     Ok(())
 }
 
-/// Runtime credentials loaded exclusively from process environment or a `0600` secrets file.
+/// Checks that a secret file is neither group- nor world-accessible (`mode & 0o077 == 0`) on Unix.
+pub fn check_restrictive_permissions(path: &Path) -> Result<(), ConfigError> {
+    let metadata = fs::metadata(path).map_err(|err| ConfigError::InvalidSecretsFile {
+        path: path.to_path_buf(),
+        reason: format!("cannot stat file: {err}"),
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = metadata.permissions().mode() & 0o777;
+        if (mode & 0o077) != 0 {
+            return Err(ConfigError::InvalidSecretsFile {
+                path: path.to_path_buf(),
+                reason: format!(
+                    "insecure permissions {mode:04o}; file must not be group- or world-accessible (expected 0600)"
+                ),
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = metadata;
+
+    Ok(())
+}
+
+/// Runtime Cloudflare Access credentials loaded from `secrets.env`, `access-token-mcp.json`, or env.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RuntimeSecrets {
     pub cf_access_client_id: String,
@@ -253,35 +353,54 @@ impl fmt::Debug for RuntimeSecrets {
 }
 
 impl RuntimeSecrets {
+    /// Loads secrets in priority order: explicit `secrets_file`, `0600` `access_json_path`, then env.
+    pub fn load(secrets_file: Option<&Path>, access_json_path: &Path) -> Result<Self, ConfigError> {
+        if let Some(path) = secrets_file {
+            return Self::from_file(path);
+        }
+        if access_json_path.exists() {
+            return Self::from_access_json(access_json_path);
+        }
+        Self::from_env()
+    }
+
     /// Loads secrets from the current process environment.
     pub fn from_env() -> Result<Self, ConfigError> {
         let lookup = |key: &'static str| env::var(key).ok().filter(|v| !v.trim().is_empty());
         Self::from_lookup(lookup)
     }
 
+    /// Loads Cloudflare Access Service Token credentials from `0600 access-token-mcp.json`.
+    pub fn from_access_json(path: &Path) -> Result<Self, ConfigError> {
+        check_restrictive_permissions(path)?;
+        let contents = fs::read_to_string(path).map_err(|err| ConfigError::InvalidSecretsFile {
+            path: path.to_path_buf(),
+            reason: format!("cannot read file: {err}"),
+        })?;
+        let token_file: AccessTokenFile =
+            serde_json::from_str(&contents).map_err(|err| ConfigError::InvalidSecretsFile {
+                path: path.to_path_buf(),
+                reason: format!("invalid JSON: {err}"),
+            })?;
+        if token_file.client_id.trim().is_empty() || token_file.client_secret.trim().is_empty() {
+            return Err(ConfigError::InvalidSecretsFile {
+                path: path.to_path_buf(),
+                reason: "client_id and client_secret must be non-empty".to_string(),
+            });
+        }
+        let hmac_key = env::var("TITANHOLD_INTEL_HMAC_KEY")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        Ok(Self {
+            cf_access_client_id: token_file.client_id,
+            cf_access_client_secret: token_file.client_secret,
+            hmac_key,
+        })
+    }
+
     /// Loads secrets from an explicit dotenv-style file after verifying restrictive Unix permissions.
     pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
-        let metadata = fs::metadata(path).map_err(|err| ConfigError::InvalidSecretsFile {
-            path: path.to_path_buf(),
-            reason: format!("cannot stat file: {err}"),
-        })?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = metadata.permissions().mode() & 0o777;
-            if (mode & 0o077) != 0 {
-                return Err(ConfigError::InvalidSecretsFile {
-                    path: path.to_path_buf(),
-                    reason: format!(
-                        "insecure permissions {mode:04o}; secrets file must not be group- or world-accessible (expected 0600)"
-                    ),
-                });
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = metadata;
-
+        check_restrictive_permissions(path)?;
         let contents = fs::read_to_string(path).map_err(|err| ConfigError::InvalidSecretsFile {
             path: path.to_path_buf(),
             reason: format!("cannot read file: {err}"),
@@ -307,6 +426,88 @@ impl RuntimeSecrets {
             hmac_key,
         })
     }
+}
+
+/// Loads paired harness credentials (`thk_*`) from a `0600` JSON file.
+pub fn load_harness_credentials(path: &Path) -> Result<HarnessCredentials, ConfigError> {
+    check_restrictive_permissions(path)?;
+    let contents = fs::read_to_string(path).map_err(|err| ConfigError::InvalidSecretsFile {
+        path: path.to_path_buf(),
+        reason: format!("cannot read harness key file: {err}"),
+    })?;
+    let creds: HarnessCredentials =
+        serde_json::from_str(&contents).map_err(|err| ConfigError::InvalidSecretsFile {
+            path: path.to_path_buf(),
+            reason: format!("invalid harness key JSON: {err}"),
+        })?;
+    validate_node_id(&creds.agent_id)?;
+    if !creds.agent_key.starts_with("thk_") {
+        return Err(ConfigError::InvalidSecretsFile {
+            path: path.to_path_buf(),
+            reason: "agent_key must start with 'thk_'".to_string(),
+        });
+    }
+    Ok(creds)
+}
+
+/// Atomically writes paired harness credentials (`0700` parent directory, `0600` file).
+pub fn save_harness_credentials_atomic(
+    path: &Path,
+    creds: &HarnessCredentials,
+) -> Result<(), ConfigError> {
+    let parent = path.parent().ok_or_else(|| ConfigError::WriteCredentials {
+        path: path.to_path_buf(),
+        reason: "path has no parent directory".to_string(),
+    })?;
+    fs::create_dir_all(parent).map_err(|err| ConfigError::WriteCredentials {
+        path: parent.to_path_buf(),
+        reason: err.to_string(),
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|err| {
+            ConfigError::WriteCredentials {
+                path: parent.to_path_buf(),
+                reason: err.to_string(),
+            }
+        })?;
+    }
+
+    let tmp_name = format!(
+        ".tmp-{}-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("harness-key"),
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    let mut bytes =
+        serde_json::to_vec_pretty(creds).map_err(|err| ConfigError::WriteCredentials {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?;
+    bytes.push(b'\n');
+
+    fs::write(&tmp_path, bytes).map_err(|err| ConfigError::WriteCredentials {
+        path: tmp_path.clone(),
+        reason: err.to_string(),
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600)).map_err(|err| {
+            ConfigError::WriteCredentials {
+                path: tmp_path.clone(),
+                reason: err.to_string(),
+            }
+        })?;
+    }
+    fs::rename(&tmp_path, path).map_err(|err| ConfigError::WriteCredentials {
+        path: path.to_path_buf(),
+        reason: err.to_string(),
+    })?;
+    Ok(())
 }
 
 fn parse_env_lines(contents: &str) -> HashMap<String, String> {
@@ -335,14 +536,14 @@ fn parse_env_lines(contents: &str) -> HashMap<String, String> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use tempfile::NamedTempFile;
+    use tempfile::{NamedTempFile, TempDir};
 
     #[test]
     fn rejects_non_loopback_http_and_unknown_secret_fields() {
         let insecure = r#"
 node_id = "titanhold-hv-01"
 environment = "dev"
-intel_base_url = "http://intel.titanhold.example"
+intel_base_url = "http://ops.titanhold.ca"
 "#;
         let err = NodeConfig::parse_toml(insecure, Path::new("node.toml")).unwrap_err();
         assert!(matches!(err, ConfigError::InvalidIntelUrl { .. }));
@@ -350,24 +551,27 @@ intel_base_url = "http://intel.titanhold.example"
         let with_secret = r#"
 node_id = "titanhold-hv-01"
 environment = "dev"
-intel_base_url = "https://intel.titanhold.example"
-cf_access_client_secret = "oops"
+intel_base_url = "https://ops.titanhold.ca"
+agent_key = "thk_oops"
 "#;
         let err = NodeConfig::parse_toml(with_secret, Path::new("node.toml")).unwrap_err();
         assert!(matches!(err, ConfigError::ParseConfig { .. }));
     }
 
     #[test]
-    fn allows_http_only_for_explicit_loopback() {
+    fn allows_http_only_for_explicit_loopback_and_clamps_watchdog_ttl() {
         let ok = r#"
 node_id = "titanhold-hv-01"
 environment = "test"
 intel_base_url = "http://127.0.0.1:8787"
 allow_insecure_loopback = true
 heartbeat_interval_secs = 5
+watchdog_enabled = true
+watchdog_ttl_secs = 120
 "#;
         let cfg = NodeConfig::parse_toml(ok, Path::new("node.toml")).unwrap();
         assert_eq!(cfg.heartbeat_interval_secs, MIN_HEARTBEAT_INTERVAL_SECS);
+        assert_eq!(cfg.watchdog_ttl_secs, MIN_WATCHDOG_TTL_SECS);
     }
 
     #[test]
@@ -386,21 +590,45 @@ heartbeat_interval_secs = 5
 
     #[cfg(unix)]
     #[test]
-    fn secrets_file_rejects_group_or_world_readable_permissions() {
+    fn enforces_0600_on_secrets_access_json_and_harness_keys() {
         use std::os::unix::fs::PermissionsExt;
 
-        let mut file = NamedTempFile::new().unwrap();
-        writeln!(file, "CF_ACCESS_CLIENT_ID=id-1").unwrap();
-        writeln!(file, "CF_ACCESS_CLIENT_SECRET=sec-1").unwrap();
+        let mut env_file = NamedTempFile::new().unwrap();
+        writeln!(env_file, "CF_ACCESS_CLIENT_ID=id-1").unwrap();
+        writeln!(env_file, "CF_ACCESS_CLIENT_SECRET=sec-1").unwrap();
+        fs::set_permissions(env_file.path(), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(RuntimeSecrets::from_file(env_file.path()).is_err());
+        fs::set_permissions(env_file.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            RuntimeSecrets::from_file(env_file.path())
+                .unwrap()
+                .cf_access_client_id,
+            "id-1"
+        );
 
-        fs::set_permissions(file.path(), fs::Permissions::from_mode(0o644)).unwrap();
-        let err = RuntimeSecrets::from_file(file.path()).unwrap_err();
-        assert!(matches!(err, ConfigError::InvalidSecretsFile { .. }));
+        let mut json_file = NamedTempFile::new().unwrap();
+        writeln!(
+            json_file,
+            "{{\"client_id\":\"cid.access\",\"client_secret\":\"csec\"}}"
+        )
+        .unwrap();
+        fs::set_permissions(json_file.path(), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(RuntimeSecrets::from_access_json(json_file.path()).is_err());
+        fs::set_permissions(json_file.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        let loaded = RuntimeSecrets::load(None, json_file.path()).unwrap();
+        assert_eq!(loaded.cf_access_client_id, "cid.access");
 
-        fs::set_permissions(file.path(), fs::Permissions::from_mode(0o600)).unwrap();
-        let loaded = RuntimeSecrets::from_file(file.path()).unwrap();
-        assert_eq!(loaded.cf_access_client_id, "id-1");
-        assert_eq!(loaded.cf_access_client_secret, "sec-1");
-        assert_eq!(loaded.hmac_key, None);
+        let tmp = TempDir::new().unwrap();
+        let key_path = tmp.path().join("titanhold").join("harness-key.json");
+        let creds = HarnessCredentials {
+            agent_id: "titanhold-hv-01".to_string(),
+            agent_key: "thk_testkey123456789".to_string(),
+            harness_type: HarnessType::Agy,
+            model_family: ModelFamily::Google,
+        };
+        save_harness_credentials_atomic(&key_path, &creds).unwrap();
+        let mode = fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(load_harness_credentials(&key_path).unwrap(), creds);
     }
 }

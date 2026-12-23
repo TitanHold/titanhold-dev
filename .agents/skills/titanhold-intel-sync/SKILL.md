@@ -1,33 +1,36 @@
 ---
 name: titanhold-intel-sync
 description: >-
-  Validates, updates, and verifies the titanhold-intel.dev-node.v1 wire protocol,
-  JSON Schemas, titanhold-devd client headers, and loopback integration tests.
-  Use when integrating TitanHold-Dev with TitanHold-Intel Worker APIs or evolving
-  heartbeat, event, or directive schemas.
+  Validates, updates, and verifies alignment between TitanHold-Dev and the live
+  TitanHold-Intel operations hub (https://ops.titanhold.ca), including
+  POST /api/actions, BuilderWatchdogDO leases, POST /mcp stdio bridging,
+  JSON Schemas, and loopback integration tests.
 ---
 
-# TitanHold-Intel Protocol Sync
+# TitanHold-Intel (`ops.titanhold.ca`) Sync
 
-Follow these steps whenever modifying the `TitanHold-Intel` API contract or `titanhold-devd`.
+Follow these steps whenever modifying the `TitanHold-Intel` client, `mcp-stdio` bridge, or protocol types.
 
 ## Source of Truth Files
 
-- Rust types & redaction: [lib.rs](../../../crates/titanhold-intel-proto/src/lib.rs)
-- JSON Schemas: [heartbeat.v1.schema.json](../../../schemas/heartbeat.v1.schema.json), [event.v1.schema.json](../../../schemas/event.v1.schema.json)
+- Rust types & `format_ops_host_summary`: [lib.rs](../../../crates/titanhold-intel-proto/src/lib.rs)
+- JSON Schemas: [heartbeat.v1.schema.json](../../../schemas/heartbeat.v1.schema.json), [task-report.v1.schema.json](../../../schemas/task-report.v1.schema.json)
 - Contract docs: [titanhold-intel-contract.md](../../../docs/titanhold-intel-contract.md)
+- MCP Stdio bridge: [mcp_stdio.rs](../../../crates/titanhold-devd/src/mcp_stdio.rs)
 - Loopback integration test: [intel_loopback.rs](../../../crates/titanhold-devd/tests/intel_loopback.rs)
 
 ## Steps
 
-1. Keep `#![forbid(unsafe_code)]`, `node_id` path validation (`^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$`), and `sanitize_attributes` intact on any new event fields.
-2. Update Rust types and Draft 2020-12 JSON Schemas together.
-3. Preserve redirect rejection (`reqwest::redirect::Policy::none()`) and `CF-Access-Client-Id` / `CF-Access-Client-Secret` / `X-TitanHold-Content-SHA256` / `X-TitanHold-Signature` header invariants.
+1. Preserve `#![forbid(unsafe_code)]`, `AGENT_ID_RE` validation (`^[a-z0-9][a-z0-9._-]{0,61}[a-z0-9]$`, no `..`), `sanitize_attributes` (`thp_`/`thk_` redaction), and secret-free disk spooling.
+2. Never send an `Origin` header to `/mcp` or `/api/actions`, and keep `reqwest::redirect::Policy::none()` enabled.
+3. Respect live governance boundaries:
+   - `TitanHold/guap-ai` is workstation-pinned and monitoring-only (`target_agent != "any"`, never cloud API runners).
+   - Phoebe verification must always remain cross-family / cross-agent (`exclude_agent`).
 4. Run full verification:
    ```bash
    cargo fmt --all -- --check
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
-   cargo run -p titanhold-devd -- oneshot --config schemas/node-config.example.toml --stdout-only | jq -e '.schema_version == "titanhold-intel.dev-node.v1"'
+   cargo run -p titanhold-devd -- oneshot --config schemas/node-config.example.toml --stdout-only | jq -e '.host_summary | length <= 140'
    ```
-5. When deploying or inspecting the `TitanHold-Intel` Worker itself, use `cf` CLI and `cloudflare.config.ts` with `observability.enabled` and `observability.traces.enabled` set to `true`.
+5. Do not redeploy live `titanhold-intel` Workers or modify Cloudflare Access policies without explicit owner approval; when working on Workers, use `cf` CLI and `cloudflare.config.ts`.

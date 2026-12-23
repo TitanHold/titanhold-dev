@@ -16,7 +16,7 @@ brew install lima
 ./hypervisors/macos/deploy-macos.sh --node-id titanhold-mac-01 --cpus 4 --memory-gib 8 --disk-gib 64
 ```
 
-Then copy or clone this repository inside the guest, run `guest/scripts/bootstrap-ubuntu2404.sh`, install `titanhold-devd`, and run `enroll-node.sh --host-os mac_os`.
+Then copy or clone this repository inside the guest, run `guest/scripts/bootstrap-ubuntu2404.sh`, install `titanhold-devd`, run `enroll-node.sh --host-os mac_os --intel-url https://ops.titanhold.ca`, pair with `titanhold-devd pair --config /etc/titanhold-dev/node.toml`, and start `titanhold-devd.service`.
 
 ## Tart / UTM Alternatives
 

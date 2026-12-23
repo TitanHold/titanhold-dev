@@ -1,20 +1,22 @@
 [Unit]
-Description=TitanHold-Dev Management and Telemetry Daemon (TitanHold-Intel)
+Description=TitanHold-Dev Management and Telemetry Daemon (ops.titanhold.ca)
 After=network-online.target titanhold-cloudflared.service
 Wants=network-online.target
 ConditionPathExists=/etc/titanhold-dev/node.toml
+ConditionPathExists=/home/titanhold/.config/titanhold/harness-key.json
 
 [Service]
 Type=simple
 # CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, and optional TITANHOLD_INTEL_HMAC_KEY
 # are loaded from /etc/titanhold-dev/secrets.env (mode 0600).
+# Revocable thk_* harness identity key is read from 0600 /home/titanhold/.config/titanhold/harness-key.json.
 EnvironmentFile=-/etc/titanhold-dev/secrets.env
 ExecStart=/usr/local/bin/titanhold-devd run --config /etc/titanhold-dev/node.toml
 Restart=on-failure
 RestartSec=10s
 TimeoutStopSec=15s
 
-# Sandboxing (ReadWritePaths scoped exclusively to /var/lib/titanhold-dev)
+# Sandboxing (ReadWritePaths scoped exclusively to /var/lib/titanhold-dev; ProtectHome=read-only allows reading harness-key.json)
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/titanhold-dev

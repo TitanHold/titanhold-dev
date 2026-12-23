@@ -1,13 +1,16 @@
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, LOCATION};
-use reqwest::Client;
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, LOCATION};
+use reqwest::{Client, StatusCode};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use titanhold_intel_proto::{
-    validate_node_id, HeartbeatPayload, HeartbeatResponse, ProtoError, TelemetryEvent,
-    HEADER_CONTENT_SHA256, HEADER_PROTOCOL, HEADER_SIGNATURE, PROTOCOL_VERSION,
+    validate_node_id, AgentHeartbeatRequest, AgentHeartbeatResponse, AgentPairRequest,
+    AgentPairResponse, ClaimNextTaskRequest, ClaimNextTaskResponse, ProtoError,
+    ReportTaskProgressRequest, WatchdogAcquireRequest, WatchdogHeartbeatRequest,
+    WatchdogLeaseResponse, WatchdogReleaseRequest, HEADER_CONTENT_SHA256, HEADER_PROTOCOL,
+    HEADER_SIGNATURE, PROTOCOL_VERSION,
 };
 
 use crate::config::{NodeConfig, RuntimeSecrets};
@@ -15,7 +18,7 @@ use crate::AGENT_VERSION;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Errors returned while communicating with TitanHold-Intel endpoints.
+/// Errors returned while communicating with live TitanHold-Intel (`ops.titanhold.ca`).
 #[derive(Debug, Error)]
 pub enum ClientError {
     #[error(transparent)]
@@ -31,18 +34,17 @@ pub enum ClientError {
     #[error("TitanHold-Intel rejected request with HTTP {status}: {body}")]
     HttpStatus { status: u16, body: String },
     #[error("invalid response body: {0}")]
-    DecodeResponse(reqwest::Error),
+    DecodeResponse(String),
 }
 
 /// Authenticated HTTPS client for TitanHold-Intel behind Cloudflare Access Service Tokens.
 ///
 /// Redirects are explicitly disabled so `CF-Access-Client-Id` and `CF-Access-Client-Secret`
-/// are never forwarded across origins (e.g., on an interactive login redirect).
+/// are never forwarded across origins, and no browser `Origin` header is ever sent.
 #[derive(Debug, Clone)]
 pub struct IntelClient {
     http: Client,
     base_url: String,
-    node_id: String,
     secrets: RuntimeSecrets,
 }
 
@@ -60,20 +62,126 @@ impl IntelClient {
         Ok(Self {
             http,
             base_url: cfg.normalized_intel_base_url().to_string(),
-            node_id: cfg.node_id.clone(),
             secrets,
         })
     }
 
-    /// Sends a heartbeat to `POST {base}/api/v1/dev-nodes/{node_id}/heartbeat`.
-    pub async fn send_heartbeat(
+    /// Redeems a 15-minute single-use `thp_*` pairing code via `POST /api/actions`.
+    pub async fn pair_agent(
         &self,
-        payload: &HeartbeatPayload,
-    ) -> Result<HeartbeatResponse, ClientError> {
-        let url = format!(
-            "{}/api/v1/dev-nodes/{}/heartbeat",
-            self.base_url, self.node_id
+        req: &AgentPairRequest,
+    ) -> Result<AgentPairResponse, ClientError> {
+        self.post_json("/api/actions", req).await
+    }
+
+    /// Records a paired harness heartbeat via `POST /api/actions`.
+    pub async fn send_agent_heartbeat(
+        &self,
+        req: &AgentHeartbeatRequest,
+    ) -> Result<AgentHeartbeatResponse, ClientError> {
+        self.post_json("/api/actions", req).await
+    }
+
+    /// Claims or peeks the next eligible task via `POST /api/actions`.
+    pub async fn claim_next_task(
+        &self,
+        req: &ClaimNextTaskRequest,
+    ) -> Result<ClaimNextTaskResponse, ClientError> {
+        self.post_json("/api/actions", req).await
+    }
+
+    /// Reports progress, completion, release, or blocker for a task via `POST /api/actions`.
+    pub async fn report_task_progress(
+        &self,
+        req: &ReportTaskProgressRequest,
+    ) -> Result<serde_json::Value, ClientError> {
+        self.post_json("/api/actions", req).await
+    }
+
+    /// Acquires a VM lease on `BuilderWatchdogDO` via `POST /watchdog/lease/acquire`.
+    pub async fn acquire_watchdog_lease(
+        &self,
+        req: &WatchdogAcquireRequest,
+    ) -> Result<WatchdogLeaseResponse, ClientError> {
+        self.post_json("/watchdog/lease/acquire", req).await
+    }
+
+    /// Renews an active VM lease on `BuilderWatchdogDO` via `POST /watchdog/lease/heartbeat`.
+    pub async fn heartbeat_watchdog_lease(
+        &self,
+        req: &WatchdogHeartbeatRequest,
+    ) -> Result<WatchdogLeaseResponse, ClientError> {
+        self.post_json("/watchdog/lease/heartbeat", req).await
+    }
+
+    /// Releases a VM lease on `BuilderWatchdogDO` via `POST /watchdog/lease/release`.
+    pub async fn release_watchdog_lease(
+        &self,
+        req: &WatchdogReleaseRequest,
+    ) -> Result<serde_json::Value, ClientError> {
+        self.post_json("/watchdog/lease/release", req).await
+    }
+
+    /// Sends a JSON-RPC message to `POST /mcp`, parsing either JSON or SSE `text/event-stream`.
+    pub async fn post_mcp_message(
+        &self,
+        rpc_msg: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, ClientError> {
+        let url = format!("{}/mcp", self.base_url);
+        let body = serde_json::to_vec(rpc_msg)?;
+        let mut headers = self.build_headers(&body);
+        headers.insert(
+            ACCEPT,
+            HeaderValue::from_static("application/json, text/event-stream"),
         );
+
+        let resp = self
+            .http
+            .post(url)
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(ClientError::Transport)?;
+
+        let resp = check_redirect_or_error(resp).await?;
+        if resp.status() == StatusCode::ACCEPTED || resp.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+
+        let content_type = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| ClientError::DecodeResponse(e.to_string()))?;
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+
+        let json_str = if content_type.contains("text/event-stream") {
+            extract_last_sse_data(&text).ok_or_else(|| {
+                ClientError::DecodeResponse("SSE stream contained no data event".to_string())
+            })?
+        } else {
+            text
+        };
+
+        let value: serde_json::Value = serde_json::from_str(&json_str)
+            .map_err(|e| ClientError::DecodeResponse(format!("invalid JSON from /mcp: {e}")))?;
+        Ok(Some(value))
+    }
+
+    async fn post_json<TReq, TResp>(&self, path: &str, payload: &TReq) -> Result<TResp, ClientError>
+    where
+        TReq: serde::Serialize + ?Sized,
+        TResp: serde::de::DeserializeOwned,
+    {
+        let url = format!("{}{path}", self.base_url);
         let body = serde_json::to_vec(payload)?;
         let headers = self.build_headers(&body);
 
@@ -88,28 +196,9 @@ impl IntelClient {
 
         check_redirect_or_error(resp)
             .await?
-            .json::<HeartbeatResponse>()
+            .json::<TResp>()
             .await
-            .map_err(ClientError::DecodeResponse)
-    }
-
-    /// Sends a sanitized telemetry event to `POST {base}/api/v1/dev-nodes/{node_id}/events`.
-    pub async fn send_event(&self, event: &TelemetryEvent) -> Result<(), ClientError> {
-        let url = format!("{}/api/v1/dev-nodes/{}/events", self.base_url, self.node_id);
-        let body = serde_json::to_vec(event)?;
-        let headers = self.build_headers(&body);
-
-        let resp = self
-            .http
-            .post(url)
-            .headers(headers)
-            .body(body)
-            .send()
-            .await
-            .map_err(ClientError::Transport)?;
-
-        let _ = check_redirect_or_error(resp).await?;
-        Ok(())
+            .map_err(|e| ClientError::DecodeResponse(e.to_string()))
     }
 
     fn build_headers(&self, body: &[u8]) -> HeaderMap {
@@ -138,6 +227,30 @@ impl IntelClient {
 
         headers
     }
+}
+
+fn extract_last_sse_data(sse_body: &str) -> Option<String> {
+    let mut events = Vec::new();
+    let mut current_lines = Vec::new();
+
+    for line in sse_body.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            if !current_lines.is_empty() {
+                events.push(current_lines.join("\n"));
+                current_lines.clear();
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("data:") {
+            current_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+        }
+    }
+    if !current_lines.is_empty() {
+        events.push(current_lines.join("\n"));
+    }
+
+    events.into_iter().rev().find(|e| !e.trim().is_empty())
 }
 
 async fn check_redirect_or_error(

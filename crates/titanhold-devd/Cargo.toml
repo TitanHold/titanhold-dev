@@ -22,7 +22,7 @@ serde_json = "1.0"
 sha2 = "0.10"
 thiserror = "2.0"
 titanhold-intel-proto = { path = "../titanhold-intel-proto" }
-tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "time", "signal", "process", "fs", "net", "io-util"] }
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "time", "signal", "process", "fs", "net", "io-util", "io-std"] }
 toml = "0.8"
 url = "2.5"
 

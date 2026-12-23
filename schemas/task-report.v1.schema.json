@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ops.titanhold.ca/schemas/titanhold-intel/task-report.v1.schema.json",
+  "title": "TitanHold-Intel Live Task Progress Report Action (POST /api/actions)",
+  "description": "Live payload sent by titanhold-devd to POST https://ops.titanhold.ca/api/actions with action='report_task_progress'.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["action", "task_id", "agent_id", "agent_key", "status", "summary"],
+  "properties": {
+    "action": {
+      "const": "report_task_progress"
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,61}[a-z0-9]$",
+      "minLength": 2,
+      "maxLength": 63
+    },
+    "agent_key": {
+      "type": "string",
+      "pattern": "^thk_[A-Za-z0-9]+$",
+      "minLength": 12
+    },
+    "status": {
+      "type": "string",
+      "enum": ["in_progress", "done", "blocked", "review_needed", "released", "failed"]
+    },
+    "progress_pct": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "commit_sha64": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "pr_url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

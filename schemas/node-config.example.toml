@@ -1,11 +1,11 @@
-# TitanHold-Dev Node Configuration Example
+# TitanHold-Dev Node Configuration Example (aligned with live https://ops.titanhold.ca)
 # Copy to /etc/titanhold-dev/node.toml (mode 0640, root:titanhold).
-# NEVER store secrets in this file — place credentials in /etc/titanhold-dev/secrets.env (mode 0600).
+# NEVER store secrets (TUNNEL_TOKEN, CF_ACCESS_CLIENT_SECRET, thk_* agent_key) in this file.
 
 node_id = "titanhold-hv-01"
 environment = "dev"
 host_os = "windows"
-intel_base_url = "https://intel.titanhold.example"
+intel_base_url = "https://ops.titanhold.ca"
 allow_insecure_loopback = false
 heartbeat_interval_secs = 60
 request_timeout_secs = 15
@@ -17,3 +17,27 @@ ssh_ca_path = "/etc/ssh/cloudflare_ssh_ca.pub"
 agy_user = "titanhold"
 agy_sdk_python = "/opt/titanhold-dev/venv/bin/python"
 directives_enabled = true
+
+# Live TitanHold-Intel harness metadata (paired_agents / agent_tasks)
+harness_type = "agy"
+model_family = "google"
+capabilities = [
+  "cloudflare",
+  "docs",
+  "git",
+  "linux",
+  "node",
+  "ops",
+  "python",
+  "research",
+  "rust",
+  "typescript",
+]
+
+# Standard 0600 local credential paths (never committed or echoed)
+access_token_json_path = "/home/titanhold/.config/titanhold/access-token-mcp.json"
+harness_key_path = "/home/titanhold/.config/titanhold/harness-key.json"
+
+# Optional BuilderWatchdogDO lease tracking (/watchdog/lease/{acquire,heartbeat,release})
+watchdog_enabled = false
+watchdog_ttl_secs = 3600

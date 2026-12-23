@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # Enroll a TitanHold-Dev guest VM with Cloudflare Tunnel, Cloudflare Access Service Tokens,
-# and TitanHold-Intel. Secrets are read from environment variables or silent stdin prompts —
-# never pass secrets via command-line arguments.
+# and live TitanHold-Intel (https://ops.titanhold.ca). Secrets are read from environment
+# variables or silent stdin prompts — never passed via command-line arguments or jq --arg.
 
 NODE_ID=""
-INTEL_URL=""
+INTEL_URL="https://ops.titanhold.ca"
 HOST_OS="windows"
 ENVIRONMENT="dev"
 SSH_CA_FILE=""
@@ -14,11 +14,11 @@ AGY_USER="${TITANHOLD_USER:-titanhold}"
 
 usage() {
   cat <<'EOF'
-Usage: sudo enroll-node.sh --node-id <id> --intel-url <https://...> [options]
+Usage: sudo enroll-node.sh --node-id <id> [options]
 
 Options:
-  --node-id <id>          Lowercase node ID (^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$)
-  --intel-url <url>       TitanHold-Intel HTTPS base URL
+  --node-id <id>          Lowercase agent/node ID (^[a-z0-9][a-z0-9._-]{0,61}[a-z0-9]$, no '..')
+  --intel-url <url>       TitanHold-Intel HTTPS base URL (default: https://ops.titanhold.ca)
   --host-os <os>          Host OS family: windows | linux | mac_os (default: windows)
   --environment <env>     Deployment environment label (default: dev)
   --ssh-ca-file <path>    Optional path to Cloudflare SSH CA public key to trust
@@ -57,8 +57,8 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
-if [[ ! "${NODE_ID}" =~ ^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$ ]]; then
-  echo "error: invalid --node-id '${NODE_ID}'; expected ^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$" >&2
+if [[ ! "${NODE_ID}" =~ ^[a-z0-9][a-z0-9._-]{0,61}[a-z0-9]$ ]] || [[ "${NODE_ID}" == *".."* ]]; then
+  echo "error: invalid --node-id '${NODE_ID}'; expected ^[a-z0-9][a-z0-9._-]{0,61}[a-z0-9]$ without '..'" >&2
   exit 1
 fi
 
@@ -94,10 +94,20 @@ read_secret_if_unset TUNNEL_TOKEN "Enter Cloudflare TUNNEL_TOKEN"
 read_secret_if_unset CF_ACCESS_CLIENT_ID "Enter CF_ACCESS_CLIENT_ID"
 read_secret_if_unset CF_ACCESS_CLIENT_SECRET "Enter CF_ACCESS_CLIENT_SECRET"
 
+AGY_HOME="/home/${AGY_USER}"
+TITANHOLD_CFG_DIR="${AGY_HOME}/.config/titanhold"
+ACCESS_JSON="${TITANHOLD_CFG_DIR}/access-token-mcp.json"
+HARNESS_KEY_JSON="${TITANHOLD_CFG_DIR}/harness-key.json"
+AGY_CFG_DIR="${AGY_HOME}/.gemini/config"
+AGY_CFG_FILE="${AGY_CFG_DIR}/config.json"
+AGY_MCP_FILE="${AGY_CFG_DIR}/mcp_config.json"
+
 install -d -m 0750 -o root -g "${AGY_USER}" /etc/titanhold-dev
 install -d -m 0700 -o root -g root /var/lib/titanhold-dev /var/lib/titanhold-dev/spool
+install -d -m 0700 -o "${AGY_USER}" -g "${AGY_USER}" "${TITANHOLD_CFG_DIR}"
+install -d -m 0700 -o "${AGY_USER}" -g "${AGY_USER}" "${AGY_CFG_DIR}"
 
-echo "[1/5] Writing non-secret /etc/titanhold-dev/node.toml (0640)..."
+echo "[1/6] Writing non-secret /etc/titanhold-dev/node.toml (0640)..."
 TMP_CFG="$(mktemp /etc/titanhold-dev/.node.toml.XXXXXX)"
 cat > "${TMP_CFG}" <<EOF
 node_id = "${NODE_ID}"
@@ -109,18 +119,25 @@ heartbeat_interval_secs = 60
 request_timeout_secs = 15
 spool_dir = "/var/lib/titanhold-dev/spool"
 max_spool_entries = 256
-workspace_path = "/home/${AGY_USER}"
+workspace_path = "${AGY_HOME}"
 cloudflared_metrics_url = "http://127.0.0.1:20241/metrics"
 ssh_ca_path = "/etc/ssh/cloudflare_ssh_ca.pub"
 agy_user = "${AGY_USER}"
 agy_sdk_python = "/opt/titanhold-dev/venv/bin/python"
 directives_enabled = true
+harness_type = "agy"
+model_family = "google"
+capabilities = ["cloudflare", "docs", "git", "linux", "node", "ops", "python", "research", "rust", "typescript"]
+access_token_json_path = "${ACCESS_JSON}"
+harness_key_path = "${HARNESS_KEY_JSON}"
+watchdog_enabled = false
+watchdog_ttl_secs = 3600
 EOF
 chown root:"${AGY_USER}" "${TMP_CFG}"
 chmod 0640 "${TMP_CFG}"
 mv "${TMP_CFG}" /etc/titanhold-dev/node.toml
 
-echo "[2/5] Writing secret /etc/titanhold-dev/secrets.env (0600)..."
+echo "[2/6] Writing secret /etc/titanhold-dev/secrets.env and 0600 access-token-mcp.json..."
 OLD_UMASK="$(umask)"
 umask 077
 TMP_SEC="$(mktemp /etc/titanhold-dev/.secrets.env.XXXXXX)"
@@ -135,9 +152,17 @@ TMP_SEC="$(mktemp /etc/titanhold-dev/.secrets.env.XXXXXX)"
 chown root:root "${TMP_SEC}"
 chmod 0600 "${TMP_SEC}"
 mv "${TMP_SEC}" /etc/titanhold-dev/secrets.env
+
+# Pass secrets via environment into jq (env.JQ_CID / env.JQ_CSEC), never via CLI argv.
+TMP_ACC="$(mktemp "${TITANHOLD_CFG_DIR}/.access-token-mcp.json.XXXXXX")"
+JQ_CID="${CF_ACCESS_CLIENT_ID}" JQ_CSEC="${CF_ACCESS_CLIENT_SECRET}" \
+  jq -n '{client_id: env.JQ_CID, client_secret: env.JQ_CSEC}' > "${TMP_ACC}"
+chown "${AGY_USER}:${AGY_USER}" "${TMP_ACC}"
+chmod 0600 "${TMP_ACC}"
+mv "${TMP_ACC}" "${ACCESS_JSON}"
 umask "${OLD_UMASK}"
 
-echo "[3/5] Configuring optional Cloudflare SSH CA trust..."
+echo "[3/6] Configuring optional Cloudflare SSH CA trust..."
 if [[ -n "${SSH_CA_FILE}" ]]; then
   if [[ ! -f "${SSH_CA_FILE}" ]]; then
     echo "error: --ssh-ca-file not found: ${SSH_CA_FILE}" >&2
@@ -152,10 +177,7 @@ EOF
   systemctl reload ssh || systemctl reload sshd || true
 fi
 
-echo "[4/5] Seeding cliRemoteControlHostname in ~${AGY_USER}/.gemini/config/config.json..."
-AGY_CFG_DIR="/home/${AGY_USER}/.gemini/config"
-AGY_CFG_FILE="${AGY_CFG_DIR}/config.json"
-install -d -m 0700 -o "${AGY_USER}" -g "${AGY_USER}" "${AGY_CFG_DIR}"
+echo "[4/6] Seeding cliRemoteControlHostname in ${AGY_CFG_FILE}..."
 if [[ -f "${AGY_CFG_FILE}" ]]; then
   TMP_JSON="$(mktemp "${AGY_CFG_DIR}/.config.json.XXXXXX")"
   jq --arg name "${NODE_ID}" '.cliRemoteControlHostname = $name' "${AGY_CFG_FILE}" > "${TMP_JSON}"
@@ -168,22 +190,48 @@ else
   chmod 0600 "${AGY_CFG_FILE}"
 fi
 
-echo "[5/5] Enabling TitanHold-Dev systemd services..."
+echo "[5/6] Registering zero-secret titanhold-intel stdio MCP bridge in ${AGY_MCP_FILE}..."
+if [[ -f "${AGY_MCP_FILE}" ]]; then
+  TMP_MCP="$(mktemp "${AGY_CFG_DIR}/.mcp_config.json.XXXXXX")"
+  jq '.mcpServers["titanhold-intel"] = {command: "/usr/local/bin/titanhold-devd", args: ["mcp-stdio", "--config", "/etc/titanhold-dev/node.toml"]}' \
+    "${AGY_MCP_FILE}" > "${TMP_MCP}"
+  chown "${AGY_USER}:${AGY_USER}" "${TMP_MCP}"
+  chmod 0600 "${TMP_MCP}"
+  mv "${TMP_MCP}" "${AGY_MCP_FILE}"
+else
+  jq -n '{mcpServers: {"titanhold-intel": {command: "/usr/local/bin/titanhold-devd", args: ["mcp-stdio", "--config", "/etc/titanhold-dev/node.toml"]}}}' \
+    > "${AGY_MCP_FILE}"
+  chown "${AGY_USER}:${AGY_USER}" "${AGY_MCP_FILE}"
+  chmod 0600 "${AGY_MCP_FILE}"
+fi
+
+echo "[6/6] Enabling TitanHold-Dev systemd services..."
 if command -v titanhold-devd >/dev/null 2>&1; then
   titanhold-devd validate-config --config /etc/titanhold-dev/node.toml
 fi
 systemctl daemon-reload
 systemctl enable --now titanhold-cloudflared.service
-systemctl enable --now titanhold-devd.service
+systemctl enable titanhold-devd.service
+if [[ -f "${HARNESS_KEY_JSON}" ]]; then
+  systemctl start titanhold-devd.service
+fi
 systemctl enable --now agy-remote-control-ensure.service || true
 
 cat <<EOF
 
-Enrollment complete for node '${NODE_ID}'.
+Enrollment complete for node '${NODE_ID}' (${INTEL_URL%/}).
 
-One-time Antigravity Remote Control activation (run as ${AGY_USER}):
-  1. agy                                        # Sign in interactively
-  2. agy remote-control start --name "${NODE_ID}"
-  3. agy remote-control status                  # Confirm daemon is registered
-  4. titanhold-devd doctor --config /etc/titanhold-dev/node.toml
+Next steps (run as ${AGY_USER}):
+  1. Generate a 15-minute single-use pairing code (thp_*) in https://ops.titanhold.ca/
+     (Harnesses & Tasks -> Pair an AI Harness) with agent_id='${NODE_ID}', harness_type='agy', model_family='google'.
+  2. Pair this node (saves revocable thk_* key to 0600 ${HARNESS_KEY_JSON}):
+       titanhold-devd pair --config /etc/titanhold-dev/node.toml
+  3. Start the heartbeat daemon:
+       sudo systemctl start titanhold-devd.service
+  4. Sign in to Antigravity and start persistent Remote Control:
+       agy
+       agy remote-control start --name "${NODE_ID}"
+       agy remote-control status
+  5. Verify health:
+       titanhold-devd doctor --config /etc/titanhold-dev/node.toml
 EOF

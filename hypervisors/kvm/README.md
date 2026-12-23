@@ -14,10 +14,10 @@ Linux hosts use **KVM/libvirt** with OVMF UEFI firmware, emulated TPM 2.0 (`swtp
   --node-id titanhold-kvm-01 \
   --base-image /var/lib/libvirt/images/titanhold-dev-golden.qcow2 \
   --ssh-pubkey ~/.ssh/id_ed25519.pub \
-  --intel-url https://intel.titanhold.example \
+  --intel-url https://ops.titanhold.ca \
   --dry-run
 ```
 
-## Deploy
+## Deploy & Pair
 
-Run without `--dry-run`, then enroll inside the guest using `/opt/titanhold-dev/guest/scripts/enroll-node.sh --host-os linux`.
+Run without `--dry-run`, enroll inside the guest with `/opt/titanhold-dev/guest/scripts/enroll-node.sh --host-os linux --intel-url https://ops.titanhold.ca`, then run `titanhold-devd pair --config /etc/titanhold-dev/node.toml` (using a 15-minute `thp_*` pairing code from `https://ops.titanhold.ca/`) and start `titanhold-devd.service`.

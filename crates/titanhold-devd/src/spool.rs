@@ -2,19 +2,45 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use titanhold_intel_proto::{HeartbeatPayload, TelemetryEvent};
+use titanhold_intel_proto::{AgentStatus, TaskReportStatus};
 
 static SPOOL_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Envelope persisted inside the bounded offline disk spool.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Secret-free heartbeat record queued on disk during outbound outages.
+///
+/// `agent_id` and `agent_key` (`thk_*`) are NEVER persisted in spool files and are
+/// re-attached from `0600 harness-key.json` when flushing upon reconnection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpooledHeartbeat {
+    pub status: Option<AgentStatus>,
+    pub quota_pct: Option<u8>,
+    pub host_summary: String,
+    pub current_task_id: Option<String>,
+    pub captured_at: DateTime<Utc>,
+}
+
+/// Secret-free task progress report queued on disk during outbound outages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpooledTaskReport {
+    pub task_id: String,
+    pub status: TaskReportStatus,
+    pub progress_pct: Option<u8>,
+    pub summary: String,
+    pub commit_sha64: Option<String>,
+    pub pr_url: Option<String>,
+    pub artifacts: Vec<String>,
+    pub captured_at: DateTime<Utc>,
+}
+
+/// Secret-free envelope persisted inside the bounded offline disk spool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum SpoolEnvelope {
-    Heartbeat(Box<HeartbeatPayload>),
-    Event(TelemetryEvent),
+    Heartbeat(SpooledHeartbeat),
+    TaskReport(SpooledTaskReport),
 }
 
 /// Errors returned by disk spool operations.
@@ -30,7 +56,7 @@ pub enum SpoolError {
     Serde(#[from] serde_json::Error),
 }
 
-/// Bounded FIFO disk spool protecting heartbeats and events during outbound outages.
+/// Bounded FIFO disk spool protecting heartbeats and task reports during outages.
 #[derive(Debug, Clone)]
 pub struct DiskSpool {
     dir: PathBuf,
@@ -65,7 +91,7 @@ impl DiskSpool {
         self.list_sorted_files().map(|v| v.len()).unwrap_or(0)
     }
 
-    /// Writes an envelope to the spool and evicts oldest entries if above capacity.
+    /// Writes a secret-free envelope to the spool and evicts oldest entries if above capacity.
     pub fn enqueue(&self, envelope: &SpoolEnvelope) -> Result<PathBuf, SpoolError> {
         let ts = Utc::now().timestamp_millis();
         let seq = SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -156,41 +182,42 @@ impl DiskSpool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use tempfile::TempDir;
-    use titanhold_intel_proto::{EventCategory, EventSeverity};
 
-    fn sample_event(id: &str) -> SpoolEnvelope {
-        SpoolEnvelope::Event(TelemetryEvent::new(
-            id.to_string(),
-            "dev-01".to_string(),
-            EventSeverity::Info,
-            EventCategory::SystemHealth,
-            format!("event {id}"),
-            BTreeMap::new(),
-        ))
+    fn sample_hb(label: &str) -> SpoolEnvelope {
+        SpoolEnvelope::Heartbeat(SpooledHeartbeat {
+            status: Some(AgentStatus::Online),
+            quota_pct: Some(90),
+            host_summary: format!("node {label}"),
+            current_task_id: None,
+            captured_at: Utc::now(),
+        })
     }
 
     #[test]
-    fn enqueue_evicts_oldest_and_drains_fifo() {
+    fn enqueue_evicts_oldest_and_drains_fifo_without_secrets() {
         let tmp = TempDir::new().unwrap();
         let spool = DiskSpool::open(tmp.path().to_path_buf(), 3).unwrap();
 
-        spool.enqueue(&sample_event("e1")).unwrap();
-        spool.enqueue(&sample_event("e2")).unwrap();
-        spool.enqueue(&sample_event("e3")).unwrap();
-        spool.enqueue(&sample_event("e4")).unwrap();
+        spool.enqueue(&sample_hb("h1")).unwrap();
+        spool.enqueue(&sample_hb("h2")).unwrap();
+        spool.enqueue(&sample_hb("h3")).unwrap();
+        let last = spool.enqueue(&sample_hb("h4")).unwrap();
 
         assert_eq!(spool.depth(), 3);
+        let raw = fs::read_to_string(&last).unwrap();
+        assert!(!raw.contains("thk_"));
+        assert!(!raw.contains("agent_key"));
+
         let items = spool.peek_oldest(10).unwrap();
-        let ids: Vec<String> = items
+        let labels: Vec<String> = items
             .iter()
             .map(|(_, env)| match env {
-                SpoolEnvelope::Event(ev) => ev.event_id.clone(),
-                SpoolEnvelope::Heartbeat(_) => unreachable!(),
+                SpoolEnvelope::Heartbeat(hb) => hb.host_summary.clone(),
+                SpoolEnvelope::TaskReport(_) => unreachable!(),
             })
             .collect();
-        assert_eq!(ids, vec!["e2", "e3", "e4"]);
+        assert_eq!(labels, vec!["node h2", "node h3", "node h4"]);
 
         spool.remove(&items[0].0).unwrap();
         assert_eq!(spool.depth(), 2);

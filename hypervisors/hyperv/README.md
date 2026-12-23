@@ -36,7 +36,7 @@ Preview safely with `-WhatIf`:
     -BaseVhdxPath C:\Images\titanhold-dev-golden.vhdx `
     -SwitchName "Default Switch" `
     -SshPublicKeyPath "$HOME\.ssh\id_ed25519.pub" `
-    -IntelBaseUrl "https://intel.titanhold.example" `
+    -IntelBaseUrl "https://ops.titanhold.ca" `
     -CpuCount 4 `
     -MemoryGB 8 `
     -WhatIf
@@ -51,7 +51,7 @@ Deploy and start:
     -ExpectedSha256 "<SHA256_OF_GOLDEN_VHDX>" `
     -SwitchName "Default Switch" `
     -SshPublicKeyPath "$HOME\.ssh\id_ed25519.pub" `
-    -IntelBaseUrl "https://intel.titanhold.example" `
+    -IntelBaseUrl "https://ops.titanhold.ca" `
     -CpuCount 4 `
     -MemoryGB 8 `
     -Start
@@ -64,22 +64,24 @@ Import-Module .\hypervisors\hyperv\TitanHold.HyperV.psd1
 Get-TitanHoldDevVMStatus -NodeId titanhold-hv-01
 ```
 
-## First-Boot Enrollment
+## First-Boot Enrollment & Pairing (`ops.titanhold.ca`)
 
 Connect via Hyper-V VMConnect (or temporary LAN SSH if enabled) and run:
 
 ```bash
 sudo /opt/titanhold-dev/guest/scripts/enroll-node.sh \
   --node-id titanhold-hv-01 \
-  --intel-url https://intel.titanhold.example \
+  --intel-url https://ops.titanhold.ca \
   --host-os windows \
   --environment dev
 ```
 
-Then sign in to Antigravity as `titanhold` and register the headless daemon:
+Generate a 15-minute `thp_*` pairing code in `https://ops.titanhold.ca/` (**Harnesses & Tasks -> Pair an AI Harness**), then pair and start the daemon as `titanhold`:
 
 ```bash
 sudo -iu titanhold
+titanhold-devd pair --config /etc/titanhold-dev/node.toml
+sudo systemctl start titanhold-devd.service
 agy
 agy remote-control start --name titanhold-hv-01
 agy remote-control status
