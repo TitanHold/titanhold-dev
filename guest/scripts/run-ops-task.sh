@@ -8,10 +8,16 @@ set -euo pipefail
 # - Non-blocking flock prevents overlapping runs across timer ticks.
 # - Peeks the queue before claiming so empty queues or quota blocks never hold leases.
 # - Enforces >=20% Antigravity quota reserve (configurable via --min-quota-pct).
-# - Passes task instructions to `agy --print` via stdin (never secrets in argv).
+# - Passes task instructions to `agy` via stream-json stdin (never secrets in argv).
 # - Releases/reports blocked if `agy` crashes or times out so tasks do not stall for 2h.
 
 export PATH="${PATH:+${PATH}:}${HOME}/.local/bin:${HOME}/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+
+# On headless Linux VMs without org.freedesktop.secrets (GNOME Keyring),
+# Antigravity CLI uses file-based token storage when an SSH session is detected.
+if [[ -z "${SSH_CONNECTION:-}" ]]; then
+  export SSH_CONNECTION="127.0.0.1 0 127.0.0.1 22"
+fi
 
 # Load optional non-secret worker tuning if present.
 if [[ -r /etc/titanhold-dev/task-worker.env ]]; then
@@ -25,6 +31,7 @@ AGY_MODE="${TASK_WORKER_MODE:-accept-edits}"
 PRINT_TIMEOUT="${TASK_WORKER_TIMEOUT:-5400s}"
 MIN_QUOTA_PCT="${TASK_WORKER_MIN_QUOTA_PCT:-20}"
 ALLOW_IDLE_PATROL="${TASK_WORKER_ALLOW_IDLE_PATROL:-false}"
+USE_TARTARUS="${TASK_WORKER_USE_TARTARUS:-true}"
 PEEK_ONLY="false"
 STATE_DIR="${HOME}/.local/state/titanhold-dev/task-worker"
 
@@ -40,6 +47,8 @@ Options:
   --min-quota-pct <n>      Minimum remaining quota % required to claim a task (default: 20)
   --allow-idle-patrol      Allow claiming Auto-Pilot idle patrol tasks when queue is empty
   --no-idle-patrol         Disable idle patrol tasks (default)
+  --use-tartarus           Supervise agy via tartarus wrap-acp --inherit-stdin (default)
+  --no-tartarus            Run agy directly without tartarus wrap-acp wrapper
   --peek-only, --dry-run   Peek next eligible task without claiming or running agy
   -h, --help               Show this help message
 EOF
@@ -54,6 +63,8 @@ while [[ $# -gt 0 ]]; do
     --min-quota-pct) MIN_QUOTA_PCT="${2:-20}"; shift 2 ;;
     --allow-idle-patrol) ALLOW_IDLE_PATROL="true"; shift ;;
     --no-idle-patrol) ALLOW_IDLE_PATROL="false"; shift ;;
+    --use-tartarus) USE_TARTARUS="true"; shift ;;
+    --no-tartarus) USE_TARTARUS="false"; shift ;;
     --peek-only|--dry-run) PEEK_ONLY="true"; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
@@ -137,10 +148,19 @@ try:
 except Exception:
     print("unknown")
     sys.exit(0)
-# Look for common remaining-quota percentage fields if present
+# Look for Gemini remaining_fraction buckets (0.0..1.0) or percentage fields
 vals = []
+gemini_vals = []
 def walk(obj):
     if isinstance(obj, dict):
+        bid = str(obj.get("id", "")).lower()
+        rf = obj.get("remaining_fraction")
+        if isinstance(rf, (int, float)):
+            pct = float(rf) * 100.0
+            if bid.startswith("gemini-"):
+                gemini_vals.append(pct)
+            else:
+                vals.append(pct)
         for k, v in obj.items():
             kl = k.lower()
             if isinstance(v, (int, float)) and ("remaining" in kl or "quota" in kl) and ("pct" in kl or "percent" in kl):
@@ -151,8 +171,9 @@ def walk(obj):
         for item in obj:
             walk(item)
 walk(data)
-if vals and min(vals) < min_pct:
-    print(f"low:{min(vals):.1f}")
+effective = gemini_vals or vals
+if effective and min(effective) < min_pct:
+    print(f"low:{min(effective):.1f}")
 else:
     print("ok")
 ' "${MIN_QUOTA_PCT}")"
@@ -172,7 +193,7 @@ fi
 
 TASK_TITLE="$(printf '%s' "${CLAIM_JSON}" | jq -r '.task.title // "(untitled)"')"
 TASK_KIND="$(printf '%s' "${CLAIM_JSON}" | jq -r '.task.task_kind // .task.kind // "ops"')"
-TASK_REPO="$(printf '%s' "${CLAIM_JSON}" | jq -r '.task.repo_full_name // .task.repo // empty')"
+TASK_REPO="$(printf '%s' "${CLAIM_JSON}" | jq -r '.task.target_repo // .task.repo_full_name // .task.repo // empty')"
 
 echo "info: claimed task ${TASK_ID} (${TASK_KIND}): ${TASK_TITLE}"
 
@@ -190,7 +211,7 @@ RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
 SAFE_TASK_ID="$(printf '%s' "${TASK_ID}" | tr -cd 'A-Za-z0-9._-')"
 LOG_FILE="${STATE_DIR}/${RUN_TS}-${SAFE_TASK_ID}.log"
 
-AGY_ARGS=(--print --mode "${AGY_MODE}" --print-timeout "${PRINT_TIMEOUT}")
+AGY_ARGS=(--input-format stream-json --output-format stream-json --mode "${AGY_MODE}" --print-timeout "${PRINT_TIMEOUT}")
 REPO_DIR=""
 if [[ -n "${TASK_REPO}" && -d "${GITHUB_DIR}/${TASK_REPO}" ]]; then
   REPO_DIR="${GITHUB_DIR}/${TASK_REPO}"
@@ -210,24 +231,65 @@ Local workspace notes:
 - Matched local repo directory: ${REPO_DIR:-"(not present locally; clone or inspect as permitted)"}
 
 Mandatory guardrails:
-1. Follow all TitanHold-Intel guardrails: never transmit raw secrets, OAuth tokens, or PII; maintain >=20% quota reserve; respect Phoebe cross-family verification rules; enforce TitanHold/guap-ai metadata-only/workstation-pinned boundaries.
+1. Follow all TitanHold-Intel guardrails: never transmit raw secrets, OAuth tokens, or PII; maintain >=20% quota reserve; prefer Phoebe cross-family verification when another model family is active and honor server-assigned clean-room fallback when ops.titanhold.ca assigns a verify task to this node (never bypassing exclude_agent); enforce TitanHold/guap-ai metadata-only/workstation-pinned boundaries.
 2. When you finish, are blocked, or need review, call the \`titanhold_task_report\` MCP tool with \`task_id="${TASK_ID}"\`, accurate \`status\` (\`done\`, \`review_needed\`, \`blocked\`, or \`released\`), \`progress_pct\`, concise scrubbed \`summary\`, and \`commit_sha64\` / \`pr_url\` if applicable.
 EOF
 )"
 
+# Supervise headless agy inside Tartarus wrap-acp (--inherit-stdin) when available.
+TARTARUS_CMD=(agy "${AGY_ARGS[@]}")
+if [[ "${USE_TARTARUS}" == "true" ]] && command -v tartarus >/dev/null 2>&1; then
+  TARTARUS_DIR="${STATE_DIR}/tartarus"
+  mkdir -p "${TARTARUS_DIR}/quarantine"
+  chmod 0700 "${TARTARUS_DIR}" "${TARTARUS_DIR}/quarantine"
+  WRAP_TTL_SECS=5460
+  if [[ "${PRINT_TIMEOUT}" =~ ^([0-9]+)s$ ]]; then
+    WRAP_TTL_SECS=$(( BASH_REMATCH[1] + 60 ))
+  elif [[ "${PRINT_TIMEOUT}" =~ ^([0-9]+)m$ ]]; then
+    WRAP_TTL_SECS=$(( BASH_REMATCH[1] * 60 + 60 ))
+  fi
+  TARTARUS_CMD=(
+    tartarus wrap-acp
+    --ttl-secs "${WRAP_TTL_SECS}"
+    --inherit-stdin
+    --state-file "${TARTARUS_DIR}/${SAFE_TASK_ID}-state.json"
+    --audit-log "${TARTARUS_DIR}/${SAFE_TASK_ID}-audit.jsonl"
+    --quarantine-dir "${TARTARUS_DIR}/quarantine"
+    --
+    agy "${AGY_ARGS[@]}"
+  )
+fi
+
 set +e
-printf '%s\n' "${PROMPT_TEXT}" | agy "${AGY_ARGS[@]}" >"${LOG_FILE}" 2>&1
+jq -nc --arg content "${PROMPT_TEXT}" '{event:"user",message:{content:$content}}' \
+  | "${TARTARUS_CMD[@]}" >"${LOG_FILE}" 2>&1
 AGY_RC=$?
 set -e
 
-if [[ "${AGY_RC}" -ne 0 ]]; then
-  echo "warn: agy exited with code ${AGY_RC} for task ${TASK_ID}; reporting blocked status." >&2
+RESULT_STATUS="$(jq -Rr 'fromjson? | select(type == "object" and .event == "result") | .result.status' "${LOG_FILE}" 2>/dev/null | tail -n 1 || true)"
+
+if [[ "${AGY_RC}" -ne 0 || ( -n "${RESULT_STATUS}" && "${RESULT_STATUS}" != "SUCCESS" ) ]]; then
+  echo "warn: agy exited with code ${AGY_RC} (result=${RESULT_STATUS:-unknown}) for task ${TASK_ID}; reporting blocked status." >&2
   titanhold-devd task report \
     --config "${CONFIG_PATH}" \
     --task-id "${TASK_ID}" \
     --status blocked \
-    --summary "Headless agy worker exited with status ${AGY_RC} (timeout=${PRINT_TIMEOUT}); inspect ${LOG_FILE} on ${HOSTNAME:-titanhold-dev}." >/dev/null || true
-  exit "${AGY_RC}"
+    --summary "Headless agy worker exited with status ${AGY_RC} (result=${RESULT_STATUS:-unknown}, timeout=${PRINT_TIMEOUT}); inspect ${LOG_FILE} on ${HOSTNAME:-titanhold-dev}." >/dev/null || true
+  exit $(( AGY_RC != 0 ? AGY_RC : 1 ))
+fi
+
+# Guard against infinite retry loops when a headless session exits 0 without reporting a
+# terminal/handover status (e.g. a PreToolUse hook denied titanhold_task_report).
+POST_PEEK_JSON="$(titanhold-devd task next --config "${CONFIG_PATH}" --peek 2>/dev/null || true)"
+STILL_OWNED="$(printf '%s' "${POST_PEEK_JSON}" | jq -r --arg tid "${TASK_ID}" 'if (.resumedExisting == true or .task.status == "in_progress") and ((.task.task_id // .task.id // "") == $tid) then "true" else "false" end' 2>/dev/null || echo "false")"
+if [[ "${STILL_OWNED}" == "true" ]]; then
+  RESP_SNIPPET="$(jq -Rr 'fromjson? | select(type == "object" and .event == "result") | .result.response // ""' "${LOG_FILE}" 2>/dev/null | tail -n 1 | head -c 500 || true)"
+  echo "warn: headless agy run exited 0 without closing/updating ${TASK_ID}; marking blocked to prevent retry loop." >&2
+  titanhold-devd task report \
+    --config "${CONFIG_PATH}" \
+    --task-id "${TASK_ID}" \
+    --status blocked \
+    --summary "Headless agy worker exited cleanly without reporting a final status for ${TASK_ID} (preventing retry loop; inspect ${LOG_FILE} on ${HOSTNAME:-titanhold-dev}). Last response excerpt: ${RESP_SNIPPET}" >/dev/null || true
 fi
 
 echo "info: completed headless agy run for task ${TASK_ID} (log: ${LOG_FILE})"

@@ -1,0 +1,14 @@
+{
+  "allowedNamespaces": ["agy.core", "mcp.local", "mcp.titanhold"],
+  "deniedTools": [],
+  "extraAllowedCoreTools": [],
+  "extraMutatingTools": [],
+  "allowedWriteRoots": [],
+  "deniedPaths": [],
+  "protectSelfHooks": true,
+  "maxTokens": 50000000,
+  "maxMicroUsd": 500000000,
+  "maxMutations": 10000,
+  "maxSpawnDepth": 2,
+  "ttlSecs": 31536000
+}

@@ -217,5 +217,9 @@ fi
 
 loginctl enable-linger "${TITANHOLD_USER}" || true
 
+if [[ -x "${SCRIPT_DIR}/configure-tartarus-remote-control.sh" ]]; then
+  "${SCRIPT_DIR}/configure-tartarus-remote-control.sh" --user "${TITANHOLD_USER}" --skip-if-missing || true
+fi
+
 echo "TitanHold-Dev bootstrap complete."
 echo "Next: install /usr/local/bin/titanhold-devd (if not baked by Packer) and run enroll-node.sh."

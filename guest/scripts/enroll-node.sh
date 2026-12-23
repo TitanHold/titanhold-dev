@@ -14,6 +14,7 @@ GIT_NAME=""
 GIT_EMAIL=""
 AGY_USER="${TITANHOLD_USER:-titanhold}"
 ENABLE_TASK_WORKER="false"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<'EOF'
@@ -260,6 +261,9 @@ if [[ -f "${HARNESS_KEY_JSON}" ]]; then
   systemctl start titanhold-devd.service
 fi
 systemctl enable --now agy-remote-control-ensure.service || true
+if [[ -x "${SCRIPT_DIR}/configure-tartarus-remote-control.sh" ]]; then
+  "${SCRIPT_DIR}/configure-tartarus-remote-control.sh" --user "${AGY_USER}" --skip-if-missing || true
+fi
 if [[ "${ENABLE_TASK_WORKER}" == "true" ]]; then
   systemctl enable --now titanhold-task-worker.timer || true
 fi
@@ -290,10 +294,12 @@ Next steps (run as ${AGY_USER}):
        gh auth login --git-protocol https
        gh auth setup-git
 ${CF_NEXT_STEP}
-  6. Sign in to Antigravity and start persistent Remote Control:
+  6. Sign in to Antigravity and start persistent Remote Control (supervised by Tartarus when /usr/local/bin/tartarus is installed):
        agy
        agy remote-control start --name "${NODE_ID}"
        agy remote-control status
+     (If you install /usr/local/bin/tartarus later, run:
+       /opt/titanhold-dev/guest/scripts/configure-tartarus-remote-control.sh && systemctl --user restart antigravity-cli-daemon.service)
   7. Verify health:
        titanhold-devd doctor --config /etc/titanhold-dev/node.toml
   8. Optional: mirror accessible GitHub repos and Cloudflare configs/data locally:
