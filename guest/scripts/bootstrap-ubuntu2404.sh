@@ -5,7 +5,12 @@ set -euo pipefail
 # Supports both x86_64 (amd64) and aarch64 (arm64).
 
 TITANHOLD_USER="${TITANHOLD_USER:-titanhold}"
+# Controls optional inbound SSH in UFW during bootstrap:
+#   false  (default) - zero inbound LAN ports (Cloudflare Tunnel / Remote Control only)
+#   subnet           - allow TCP/22 only from the primary interface's IPv4 CIDR (e.g. Hyper-V Default Switch)
+#   true             - allow TCP/22 from any source
 TITANHOLD_ALLOW_LAN_SSH="${TITANHOLD_ALLOW_LAN_SSH:-false}"
+TITANHOLD_ALLOW_SSH_SUBNET="${TITANHOLD_ALLOW_SSH_SUBNET:-}"
 TITANHOLD_VENV_DIR="${TITANHOLD_VENV_DIR:-/opt/titanhold-dev/venv}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SYSTEMD_SRC_DIR="${SCRIPT_DIR}/../systemd"
@@ -91,7 +96,22 @@ systemctl enable ssh >/dev/null 2>&1 || systemctl enable openssh-server >/dev/nu
 ufw --force reset
 ufw default deny incoming
 ufw default allow outgoing
-if [[ "${TITANHOLD_ALLOW_LAN_SSH}" == "true" ]]; then
+if [[ -n "${TITANHOLD_ALLOW_SSH_SUBNET}" ]]; then
+  echo "warn: TITANHOLD_ALLOW_SSH_SUBNET=${TITANHOLD_ALLOW_SSH_SUBNET} — permitting TCP/22 from subnet" >&2
+  ufw allow from "${TITANHOLD_ALLOW_SSH_SUBNET}" to any port 22 proto tcp comment "TitanHold-Dev scoped LAN SSH"
+elif [[ "${TITANHOLD_ALLOW_LAN_SSH}" == "subnet" ]]; then
+  DEFAULT_IFACE="$(ip -4 route show default 2>/dev/null | awk 'NR==1 {for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')"
+  LOCAL_SUBNET=""
+  if [[ -n "${DEFAULT_IFACE}" ]]; then
+    LOCAL_SUBNET="$(ip -4 route show dev "${DEFAULT_IFACE}" proto kernel scope link 2>/dev/null | awk 'NR==1 {print $1}')"
+  fi
+  if [[ -n "${LOCAL_SUBNET}" ]]; then
+    echo "warn: TITANHOLD_ALLOW_LAN_SSH=subnet — permitting TCP/22 from ${LOCAL_SUBNET}" >&2
+    ufw allow from "${LOCAL_SUBNET}" to any port 22 proto tcp comment "TitanHold-Dev local subnet SSH"
+  else
+    echo "warn: TITANHOLD_ALLOW_LAN_SSH=subnet requested but no primary IPv4 subnet detected; keeping inbound denied" >&2
+  fi
+elif [[ "${TITANHOLD_ALLOW_LAN_SSH}" == "true" ]]; then
   echo "warn: TITANHOLD_ALLOW_LAN_SSH=true — permitting TCP/22 inbound" >&2
   ufw allow 22/tcp comment "TitanHold-Dev optional LAN SSH"
 fi
@@ -146,7 +166,27 @@ su - "${TITANHOLD_USER}" -c '
   if ! grep -q "\.local/bin" "${HOME}/.bashrc" 2>/dev/null; then
     printf "\nexport PATH=\"\$HOME/.local/bin:\$PATH\"\n" >> "${HOME}/.bashrc"
   fi
+  if ! grep -q "\.local/bin" "${HOME}/.profile" 2>/dev/null; then
+    printf "\nexport PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:\$PATH\"\n" >> "${HOME}/.profile"
+  fi
 '
+cat > /etc/profile.d/titanhold-dev-path.sh <<'EOF'
+# Managed by TitanHold-Dev bootstrap-ubuntu2404.sh
+if [ -d "$HOME/.local/bin" ]; then
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) PATH="$HOME/.local/bin:$PATH" ;;
+  esac
+fi
+if [ -d "$HOME/.cargo/bin" ]; then
+  case ":$PATH:" in
+    *":$HOME/.cargo/bin:"*) ;;
+    *) PATH="$HOME/.cargo/bin:$PATH" ;;
+  esac
+fi
+export PATH
+EOF
+chmod 0644 /etc/profile.d/titanhold-dev-path.sh
 
 echo "[8/9] Installing cloudflared (default unconfigured service disabled)..."
 if ! command -v cloudflared >/dev/null 2>&1; then

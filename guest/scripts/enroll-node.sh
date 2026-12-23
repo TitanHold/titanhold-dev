@@ -290,4 +290,7 @@ ${CF_NEXT_STEP}
        agy remote-control status
   7. Verify health:
        titanhold-devd doctor --config /etc/titanhold-dev/node.toml
+  8. Optional: mirror accessible GitHub repos and Cloudflare configs/data locally:
+       /opt/titanhold-dev/guest/scripts/sync-workspace.sh --dry-run
+       /opt/titanhold-dev/guest/scripts/sync-workspace.sh
 EOF

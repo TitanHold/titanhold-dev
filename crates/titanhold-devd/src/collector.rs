@@ -216,11 +216,17 @@ pub async fn collect_snapshot(cfg: &NodeConfig, seq: u64, spool_depth: usize) ->
         probe_cloudflared_metrics(&cfg.cloudflared_metrics_url).await;
     let ssh_ca_configured = cfg.ssh_ca_path.is_file();
 
-    let agy_version = run_command_stdout("agy", &["--version"])
-        .await
+    let agy_fallback = find_agy_user_binary(&cfg.agy_user);
+    let mut agy_version_raw = run_command_stdout("agy", &["--version"]).await;
+    if agy_version_raw.is_none() {
+        if let Some(fb) = agy_fallback.as_deref().and_then(Path::to_str) {
+            agy_version_raw = run_command_stdout(fb, &["--version"]).await;
+        }
+    }
+    let agy_version = agy_version_raw
         .map(|s| s.lines().next().unwrap_or_default().trim().to_string())
         .filter(|s| !s.is_empty());
-    let agy_installed = agy_version.is_some() || find_agy_user_binary(&cfg.agy_user).is_some();
+    let agy_installed = agy_version.is_some() || agy_fallback.is_some();
     let remote_control_daemon_state = probe_agy_daemon_service(&cfg.agy_user).await;
     let remote_control_instance_name = read_agy_instance_name(&cfg.agy_user);
     let sdk_venv_ready = cfg.agy_sdk_python.is_file();
@@ -346,15 +352,29 @@ pub async fn run_doctor(cfg: Option<&NodeConfig>) -> DoctorReport {
             .unwrap_or_else(|| "git not found".to_string()),
     });
 
-    for (name, program, args) in [
-        ("rustc", "rustc", vec!["--version"]),
-        ("python3", "python3", vec!["--version"]),
-        ("node", "node", vec!["--version"]),
-        ("cf_cli", "cf", vec!["--version"]),
-        ("cloudflared", "cloudflared", vec!["--version"]),
-        ("agy_cli", "agy", vec!["--version"]),
+    let agy_user = cfg.map(|c| c.agy_user.as_str()).unwrap_or("titanhold");
+    let rustc_fallback = find_user_binary(agy_user, ".cargo/bin/rustc");
+    let agy_fallback = find_agy_user_binary(agy_user);
+
+    for (name, program, args, fallback) in [
+        (
+            "rustc",
+            "rustc",
+            vec!["--version"],
+            rustc_fallback.as_deref(),
+        ),
+        ("python3", "python3", vec!["--version"], None),
+        ("node", "node", vec!["--version"], None),
+        ("cf_cli", "cf", vec!["--version"], None),
+        ("cloudflared", "cloudflared", vec!["--version"], None),
+        ("agy_cli", "agy", vec!["--version"], agy_fallback.as_deref()),
     ] {
-        let out = run_command_stdout(program, &args).await;
+        let mut out = run_command_stdout(program, &args).await;
+        if out.is_none() {
+            if let Some(fb) = fallback.and_then(Path::to_str) {
+                out = run_command_stdout(fb, &args).await;
+            }
+        }
         checks.push(DoctorCheck {
             name: name.to_string(),
             ok: out.is_some(),
@@ -561,9 +581,17 @@ async fn probe_cloudflared_metrics(metrics_url: &str) -> (bool, Option<u32>) {
     }
 }
 
+fn find_user_binary(agy_user: &str, rel_path: &str) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(PathBuf::from(home).join(rel_path));
+    }
+    candidates.push(PathBuf::from(format!("/home/{agy_user}/{rel_path}")));
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 fn find_agy_user_binary(agy_user: &str) -> Option<PathBuf> {
-    let candidate = PathBuf::from(format!("/home/{agy_user}/.local/bin/agy"));
-    candidate.is_file().then_some(candidate)
+    find_user_binary(agy_user, ".local/bin/agy")
 }
 
 fn read_agy_instance_name(agy_user: &str) -> Option<String> {

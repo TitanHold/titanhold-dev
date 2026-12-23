@@ -1,0 +1,631 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Idempotent local workspace mirror for TitanHold-Dev guest VMs.
+# Mirrors accessible GitHub repositories (via authenticated `gh` + `git`) and
+# Cloudflare account configs/code/data (via authenticated `cf` CLI) into local
+# directories and writes a verification manifest.
+#
+# Guardrails:
+# - Never exports Cloudflare Worker secret values or Tunnel secret tokens.
+# - Excludes `TitanHold/guap-ai` by default to honor the TitanHold-Intel
+#   metadata-only guardrail unless `--include-guap-ai` is explicitly passed on
+#   an owner-approved workstation VM.
+
+GITHUB_DIR="${HOME}/github"
+CLOUDFLARE_DIR="${HOME}/cloudflare"
+MANIFEST_PATH="${HOME}/LOCAL_MIRROR_MANIFEST.md"
+SYNC_GITHUB="true"
+SYNC_CLOUDFLARE="true"
+CF_INCLUDE_DATA="true"
+INCLUDE_GUAP_AI="false"
+DRY_RUN="false"
+GIT_CONCURRENCY="6"
+R2_CONCURRENCY="3"
+
+usage() {
+  cat <<'EOF'
+Usage: sync-workspace.sh [options]
+
+Options:
+  --github-dir <dir>       Destination for cloned GitHub repos (default: ~/github)
+  --cloudflare-dir <dir>   Destination for Cloudflare exports (default: ~/cloudflare)
+  --manifest <path>        Output path for summary manifest (default: ~/LOCAL_MIRROR_MANIFEST.md)
+  --github-only            Sync GitHub repositories only
+  --cloudflare-only        Sync Cloudflare resources only
+  --cf-configs-only        Export Cloudflare configs/DNS/Workers/Pages only (skip D1/KV/R2 data)
+  --include-guap-ai        Include TitanHold/guap-ai (excluded by default per AGENTS.md guardrail)
+  --git-concurrency <n>    Parallel git clone/fetch workers (default: 6)
+  --r2-concurrency <n>     Parallel R2 object download workers (default: 3)
+  --dry-run                Discover and print planned sync targets without writing files
+  -h, --help               Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --github-dir) GITHUB_DIR="${2:-}"; shift 2 ;;
+    --cloudflare-dir) CLOUDFLARE_DIR="${2:-}"; shift 2 ;;
+    --manifest) MANIFEST_PATH="${2:-}"; shift 2 ;;
+    --github-only) SYNC_CLOUDFLARE="false"; shift ;;
+    --cloudflare-only) SYNC_GITHUB="false"; shift ;;
+    --cf-configs-only) CF_INCLUDE_DATA="false"; shift ;;
+    --include-guap-ai) INCLUDE_GUAP_AI="true"; shift ;;
+    --git-concurrency) GIT_CONCURRENCY="${2:-6}"; shift 2 ;;
+    --r2-concurrency) R2_CONCURRENCY="${2:-3}"; shift 2 ;;
+    --dry-run) DRY_RUN="true"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+export SYNC_GITHUB SYNC_CLOUDFLARE CF_INCLUDE_DATA INCLUDE_GUAP_AI DRY_RUN
+export GITHUB_DIR CLOUDFLARE_DIR MANIFEST_PATH GIT_CONCURRENCY R2_CONCURRENCY
+
+python3 - <<'PY'
+import base64
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from pathlib import Path
+
+sync_github = os.environ["SYNC_GITHUB"] == "true"
+sync_cf = os.environ["SYNC_CLOUDFLARE"] == "true"
+cf_include_data = os.environ["CF_INCLUDE_DATA"] == "true"
+include_guap_ai = os.environ["INCLUDE_GUAP_AI"] == "true"
+dry_run = os.environ["DRY_RUN"] == "true"
+gh_root = Path(os.environ["GITHUB_DIR"]).expanduser()
+cf_root = Path(os.environ["CLOUDFLARE_DIR"]).expanduser()
+manifest_path = Path(os.environ["MANIFEST_PATH"]).expanduser()
+git_concurrency = max(1, int(os.environ["GIT_CONCURRENCY"]))
+r2_concurrency = max(1, int(os.environ["R2_CONCURRENCY"]))
+
+cf_env = os.environ.copy()
+
+
+def run_cmd(cmd, env=None, text=True):
+    return subprocess.run(cmd, capture_output=True, text=text, env=env)
+
+
+def run_cf_raw(args, text=True, max_retries=4):
+    """Run `cf <args> -q` with automatic backoff on HTTP 429 rate limits."""
+    delay = 5
+    for attempt in range(max_retries + 1):
+        res = run_cmd(["cf", *args, "-q"], env=cf_env, text=text)
+        if res.returncode == 0:
+            return res
+        err_text = res.stderr if text else res.stderr.decode(errors="replace")
+        out_text = res.stdout if text else res.stdout.decode(errors="replace")
+        combined = f"{err_text}\n{out_text}"
+        if ("429" in combined or "10500" in combined or "Too Many Requests" in combined) and attempt < max_retries:
+            wait_s = delay
+            m = re.search(r'"retryAfterMs"\s*:\s*(\d+)', combined)
+            if m:
+                wait_s = min(310, max(5, int(m.group(1)) // 1000 + 2))
+            print(f"  [cf 429] rate-limited on `cf {' '.join(args[:3])}`; sleeping {wait_s}s...", file=sys.stderr)
+            time.sleep(wait_s)
+            delay = min(120, delay * 2)
+            continue
+        return res
+    return res
+
+
+def run_cf_json(args):
+    res = run_cf_raw(args, text=True)
+    if res.returncode != 0:
+        return None, (res.stderr or res.stdout).strip()
+    try:
+        return json.loads(res.stdout), None
+    except Exception as exc:
+        return None, f"json parse error: {exc}"
+
+
+def safe_write_json(path: Path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+# =============================================================================
+# 1. GitHub Mirror
+# =============================================================================
+gh_repos_summary = []
+if sync_github:
+    print("=== [1/2] GitHub Repository Sync ===")
+    auth_check = run_cmd(["gh", "auth", "status"])
+    if auth_check.returncode != 0:
+        print("error: gh CLI is not authenticated. Run `gh auth login --git-protocol https && gh auth setup-git`.", file=sys.stderr)
+        sys.exit(1)
+
+    me_res = run_cmd(["gh", "api", "user", "--jq", ".login"])
+    if me_res.returncode != 0 or not me_res.stdout.strip():
+        print("error: failed to resolve authenticated GitHub login", file=sys.stderr)
+        sys.exit(1)
+    user_login = me_res.stdout.strip()
+
+    orgs_res = run_cmd(["gh", "api", "user/orgs", "--jq", ".[].login"])
+    orgs = [line.strip() for line in orgs_res.stdout.splitlines() if line.strip()] if orgs_res.returncode == 0 else []
+
+    repo_names = set()
+    for owner in [user_login, *orgs]:
+        r = run_cmd(["gh", "repo", "list", owner, "--limit", "200", "--json", "nameWithOwner", "--jq", ".[].nameWithOwner"])
+        if r.returncode == 0:
+            for line in r.stdout.splitlines():
+                name = line.strip()
+                if name:
+                    repo_names.add(name)
+
+    skipped_guap_ai = False
+    if not include_guap_ai and "TitanHold/guap-ai" in repo_names:
+        repo_names.remove("TitanHold/guap-ai")
+        skipped_guap_ai = True
+
+    sorted_repos = sorted(repo_names)
+    print(f"Discovered {len(sorted_repos)} GitHub repositories across {user_login} and orgs {orgs}" + (" (excluded TitanHold/guap-ai)" if skipped_guap_ai else ""))
+
+    if dry_run:
+        for rn in sorted_repos:
+            print(f"  [dry-run] git sync -> {gh_root / rn}")
+    else:
+        gh_root.mkdir(parents=True, exist_ok=True)
+
+        def sync_one_repo(full_name: str):
+            dest = gh_root / full_name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if (dest / ".git").is_dir():
+                r = run_cmd(["git", "-C", str(dest), "fetch", "--all", "--tags", "--prune", "--quiet"])
+                if r.returncode != 0:
+                    return full_name, False, r.stderr.strip()
+                # Fast-forward current branch if clean and tracking upstream
+                status = run_cmd(["git", "-C", str(dest), "status", "--porcelain"])
+                if status.returncode == 0 and not status.stdout.strip():
+                    run_cmd(["git", "-C", str(dest), "pull", "--ff-only", "--quiet"])
+                action = "updated"
+            else:
+                r = run_cmd(["git", "clone", "--quiet", f"https://github.com/{full_name}.git", str(dest)])
+                if r.returncode != 0:
+                    return full_name, False, r.stderr.strip()
+                run_cmd(["git", "-C", str(dest), "fetch", "--all", "--tags", "--quiet"])
+                action = "cloned"
+
+            head = run_cmd(["git", "-C", str(dest), "rev-parse", "--short", "HEAD"])
+            branch = run_cmd(["git", "-C", str(dest), "symbolic-ref", "--short", "HEAD"])
+            return full_name, True, {
+                "action": action,
+                "branch": branch.stdout.strip() if branch.returncode == 0 else "(detached/empty)",
+                "head": head.stdout.strip() if head.returncode == 0 else "(empty repo)",
+            }
+
+        gh_failures = []
+        with ThreadPoolExecutor(max_workers=git_concurrency) as ex:
+            futs = [ex.submit(sync_one_repo, rn) for rn in sorted_repos]
+            for fut in as_completed(futs):
+                name, ok, info = fut.result()
+                if ok:
+                    gh_repos_summary.append({"name": name, **info})
+                else:
+                    gh_failures.append((name, info))
+                    print(f"  FAIL {name}: {info}", file=sys.stderr)
+        gh_repos_summary.sort(key=lambda x: x["name"])
+        print(f"GitHub sync complete: {len(gh_repos_summary)}/{len(sorted_repos)} succeeded ({len(gh_failures)} failed)")
+        if gh_failures:
+            sys.exit(1)
+
+
+# =============================================================================
+# 2. Cloudflare Mirror
+# =============================================================================
+cf_summary = {
+    "zones": [],
+    "workers": [],
+    "pages": [],
+    "kvs": [],
+    "d1": [],
+    "r2": [],
+}
+
+if sync_cf:
+    print("=== [2/2] Cloudflare Account Export ===")
+    whoami, err = run_cf_json(["auth", "whoami"])
+    if err or not isinstance(whoami, dict) or not whoami.get("authenticated"):
+        print(f"error: cf CLI is not authenticated ({err}). Run `cf auth login --no-browser` or source ~/.config/titanhold/cf.env.", file=sys.stderr)
+        sys.exit(1)
+
+    # Export CLOUDFLARE_ACCOUNT_ID once so subsequent `cf` calls skip redundant GET /memberships.
+    accounts = whoami.get("accounts") or []
+    if not cf_env.get("CLOUDFLARE_ACCOUNT_ID") and len(accounts) == 1 and accounts[0].get("id"):
+        cf_env["CLOUDFLARE_ACCOUNT_ID"] = accounts[0]["id"]
+        print(f"Pinned CLOUDFLARE_ACCOUNT_ID={cf_env['CLOUDFLARE_ACCOUNT_ID']} to avoid /memberships rate-limit overhead")
+
+    zones, _ = run_cf_json(["zones", "list"])
+    zones = zones if isinstance(zones, list) else []
+    workers_idx, _ = run_cf_json(["workers", "scripts", "search"])
+    workers_idx = workers_idx if isinstance(workers_idx, list) else []
+    pages_idx, _ = run_cf_json(["pages", "list"])
+    pages_idx = pages_idx if isinstance(pages_idx, list) else []
+
+    if dry_run:
+        print(f"  [dry-run] Would export {len(zones)} zone(s), {len(workers_idx)} worker(s), {len(pages_idx)} pages project(s) -> {cf_root}")
+        if cf_include_data:
+            d1_list, _ = run_cf_json(["d1", "list"])
+            kv_list, _ = run_cf_json(["kv", "namespaces", "list"])
+            r2_data, _ = run_cf_json(["r2", "buckets", "list"])
+            r2_buckets = r2_data.get("buckets", []) if isinstance(r2_data, dict) else (r2_data or [])
+            print(f"  [dry-run] Would dump {len(d1_list or [])} D1 DB(s), {len(kv_list or [])} KV namespace(s), {len(r2_buckets)} R2 bucket(s)")
+    else:
+        for sub in ("account", "zones", "workers", "pages", "queues", "tunnels", "zero-trust", "d1", "kv", "r2"):
+            (cf_root / sub).mkdir(parents=True, exist_ok=True)
+
+        # Account & account rulesets
+        safe_write_json(cf_root / "account/whoami.json", whoami)
+        acct_list, _ = run_cf_json(["accounts", "list"])
+        if acct_list is not None:
+            safe_write_json(cf_root / "account/accounts.json", acct_list)
+        acct_rulesets, _ = run_cf_json(["rulesets", "list"])
+        if acct_rulesets is not None:
+            safe_write_json(cf_root / "account/rulesets.json", acct_rulesets)
+            for rs in (acct_rulesets if isinstance(acct_rulesets, list) else []):
+                rsid = rs.get("id")
+                if rsid:
+                    rs_detail, _ = run_cf_json(["rulesets", "get", rsid])
+                    if rs_detail is not None:
+                        safe_write_json(cf_root / "account/rulesets" / f"{rsid}.json", rs_detail)
+
+        # Zones: DNS (JSON + BIND), rulesets, page rules, Universal SSL, Email Routing
+        safe_write_json(cf_root / "zones/zones.json", zones)
+        for z in zones:
+            zid = z.get("id")
+            zname = z.get("name")
+            if not zid or not zname:
+                continue
+            zdir = cf_root / "zones" / zname
+            zdir.mkdir(parents=True, exist_ok=True)
+            print(f"  Exporting zone: {zname}")
+            cf_summary["zones"].append(zname)
+
+            dns_json, _ = run_cf_json(["dns", "records", "list", "-z", zid])
+            if dns_json is not None:
+                safe_write_json(zdir / "dns-records.json", dns_json)
+            bind_res = run_cf_raw(["dns", "records", "export", "-z", zid], text=True)
+            if bind_res.returncode == 0 and bind_res.stdout:
+                (zdir / "dns-records.bind").write_text(bind_res.stdout, encoding="utf-8")
+
+            z_rulesets, _ = run_cf_json(["rulesets", "list", "-z", zid])
+            if z_rulesets is not None:
+                safe_write_json(zdir / "rulesets.json", z_rulesets)
+                for rs in (z_rulesets if isinstance(z_rulesets, list) else []):
+                    rsid = rs.get("id")
+                    if rsid:
+                        rs_detail, _ = run_cf_json(["rulesets", "get", rsid, "-z", zid])
+                        if rs_detail is not None:
+                            safe_write_json(zdir / "rulesets" / f"{rsid}.json", rs_detail)
+
+            for fname, cmd in [
+                ("page-rules.json", ["page-rules", "list", "-z", zid]),
+                ("ssl-universal.json", ["ssl", "universal", "settings", "get", "-z", zid]),
+                ("email-routing.json", ["email-routing", "settings", "get", "-z", zid]),
+            ]:
+                val, _ = run_cf_json(cmd)
+                if val is not None:
+                    safe_write_json(zdir / fname, val)
+
+        # Workers (metadata, secret names only, version history, extracted modules)
+        safe_write_json(cf_root / "workers/scripts-index.json", workers_idx)
+        for w in workers_idx:
+            wname = w.get("script_name") or w.get("id")
+            if not wname:
+                continue
+            wdir = cf_root / "workers" / wname
+            wdir.mkdir(parents=True, exist_ok=True)
+            print(f"  Exporting worker: {wname}")
+            cf_summary["workers"].append(wname)
+
+            wmeta, _ = run_cf_json(["workers", "get", wname])
+            if wmeta is not None:
+                safe_write_json(wdir / "worker.json", wmeta)
+            secrets, _ = run_cf_json(["workers", "secrets", "list", "--worker", wname])
+            if secrets is not None:
+                safe_write_json(wdir / "secrets-names.json", secrets)
+            versions, _ = run_cf_json(["workers", "versions", "list", "--worker", wname, "--per-page", "20"])
+            if versions is not None:
+                safe_write_json(wdir / "versions.json", versions)
+                vlist = versions if isinstance(versions, list) else versions.get("items", [])
+                if vlist and vlist[0].get("id"):
+                    vid = vlist[0]["id"]
+                    vdetail, _ = run_cf_json(["workers", "versions", "get", vid, "--worker", wname, "--include", "modules,sourcemaps"])
+                    if vdetail is None:
+                        vdetail, _ = run_cf_json(["workers", "versions", "get", vid, "--worker", wname, "--include", "modules"])
+                    if vdetail is not None:
+                        safe_write_json(wdir / "latest-version.json", vdetail)
+                        mdir = wdir / "modules"
+                        mdir.mkdir(exist_ok=True)
+                        for mod in (vdetail.get("modules") or []):
+                            mname = mod.get("name")
+                            b64 = mod.get("content_base64")
+                            if mname and b64 is not None:
+                                outp = (mdir / mname.lstrip("/")).resolve()
+                                if str(outp).startswith(str(mdir.resolve())):
+                                    outp.parent.mkdir(parents=True, exist_ok=True)
+                                    outp.write_bytes(base64.b64decode(b64))
+
+        # Pages (projects, domains, deployments)
+        safe_write_json(cf_root / "pages/projects.json", pages_idx)
+        for p in pages_idx:
+            pname = p.get("name")
+            if not pname:
+                continue
+            pdir = cf_root / "pages" / pname
+            pdir.mkdir(parents=True, exist_ok=True)
+            cf_summary["pages"].append(pname)
+            domains, _ = run_cf_json(["pages", "domains", "list", "--project-name", pname])
+            if domains is not None:
+                safe_write_json(pdir / "domains.json", domains)
+            deployments, _ = run_cf_json(["pages", "deployments", "list", "--project-name", pname])
+            if deployments is not None:
+                safe_write_json(pdir / "deployments.json", deployments)
+
+        # Queues, Tunnels (non-secret metadata + ingress config only), Zero Trust
+        queues, _ = run_cf_json(["queues", "list"])
+        if queues is not None:
+            safe_write_json(cf_root / "queues/queues.json", queues)
+
+        tunnels, _ = run_cf_json(["tunnels", "list"])
+        if tunnels is not None:
+            safe_write_json(cf_root / "tunnels/tunnels.json", tunnels)
+            for t in (tunnels if isinstance(tunnels, list) else []):
+                if t.get("deleted_at") is None and t.get("id") and t.get("name"):
+                    tmeta, _ = run_cf_json(["tunnels", "get", t["id"]])
+                    if tmeta is not None:
+                        safe_write_json(cf_root / "tunnels" / f"{t['name']}.json", tmeta)
+                    tcfg, _ = run_cf_json(["tunnels", "config", "get", t["id"]])
+                    if tcfg is not None:
+                        safe_write_json(cf_root / "tunnels" / f"{t['name']}-config.json", tcfg)
+
+        for fname, cmd in [
+            ("access-applications.json", ["zero-trust", "access", "applications", "list"]),
+            ("access-reusable-policies.json", ["zero-trust", "access", "policies", "list"]),
+            ("access-groups.json", ["zero-trust", "access", "rule-groups", "list"]),
+            ("access-service-tokens.json", ["zero-trust", "access", "service-tokens", "list"]),
+            ("access-identity-providers.json", ["zero-trust", "identity-providers", "list"]),
+            ("gateway-rules.json", ["zero-trust", "gateway", "rules", "list"]),
+        ]:
+            val, _ = run_cf_json(cmd)
+            if val is not None:
+                safe_write_json(cf_root / "zero-trust" / fname, val)
+
+        if cf_include_data:
+            # D1 databases
+            dbs, _ = run_cf_json(["d1", "list"])
+            dbs = dbs if isinstance(dbs, list) else []
+            safe_write_json(cf_root / "d1/databases.json", dbs)
+            for db in dbs:
+                uuid = db["uuid"]
+                dname = db["name"]
+                ddir = cf_root / "d1" / dname
+                tdir = ddir / "tables"
+                tdir.mkdir(parents=True, exist_ok=True)
+                print(f"  Dumping D1: {dname}")
+
+                meta, _ = run_cf_json(["d1", "get", uuid])
+                if meta is not None:
+                    safe_write_json(ddir / "database.json", meta)
+
+                schema_res, _ = run_cf_json([
+                    "d1", "query", uuid, "--sql",
+                    "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY CASE type WHEN 'table' THEN 1 WHEN 'index' THEN 2 WHEN 'trigger' THEN 3 WHEN 'view' THEN 4 ELSE 5 END, name;",
+                ])
+                objects = schema_res[0].get("results", []) if isinstance(schema_res, list) and schema_res else []
+                safe_write_json(ddir / "sqlite_master.json", objects)
+                (ddir / "schema.sql").write_text(";\n\n".join(o["sql"] for o in objects if o.get("sql")) + (";\n" if objects else ""), encoding="utf-8")
+
+                all_tables = [o for o in objects if o.get("type") == "table"]
+                virtual_names = {o["name"] for o in all_tables if (o.get("sql") or "").upper().startswith("CREATE VIRTUAL TABLE")}
+                shadow_suffixes = ("_data", "_idx", "_content", "_docsize", "_config")
+
+                sqlite_path = ddir / f"{dname}.sqlite"
+                if sqlite_path.exists():
+                    sqlite_path.unlink()
+                conn = sqlite3.connect(str(sqlite_path))
+                conn.execute("PRAGMA foreign_keys = OFF;")
+
+                real_tables = [
+                    o for o in all_tables
+                    if not any(o["name"].startswith(v + s) for v in virtual_names for s in shadow_suffixes)
+                ]
+                for o in real_tables:
+                    try:
+                        conn.execute(o["sql"])
+                    except Exception as exc:
+                        print(f"    sqlite create warning ({o['name']}): {exc}", file=sys.stderr)
+
+                total_rows = 0
+                for o in real_tables:
+                    tname = o["name"]
+                    qname = '"' + tname.replace('"', '""') + '"'
+                    rows = []
+                    offset = 0
+                    page_size = 200
+                    while True:
+                        res, qerr = run_cf_json(["d1", "query", uuid, "--sql", f"SELECT * FROM {qname} LIMIT {page_size} OFFSET {offset};"])
+                        if qerr or not isinstance(res, list) or not res:
+                            break
+                        chunk = res[0].get("results", [])
+                        rows.extend(chunk)
+                        if len(chunk) < page_size:
+                            break
+                        offset += page_size
+                    safe_write_json(tdir / f"{tname}.json", rows)
+                    total_rows += len(rows)
+                    if rows:
+                        cols = list(rows[0].keys())
+                        qcols = ", ".join('"' + c.replace('"', '""') + '"' for c in cols)
+                        placeholders = ", ".join("?" for _ in cols)
+                        ins_sql = f"INSERT INTO {qname} ({qcols}) VALUES ({placeholders})"
+                        for row in rows:
+                            vals = [json.dumps(row.get(c)) if isinstance(row.get(c), (dict, list)) else row.get(c) for c in cols]
+                            try:
+                                conn.execute(ins_sql, vals)
+                            except Exception:
+                                break
+
+                for o in objects:
+                    if o.get("type") in ("index", "trigger", "view") and o.get("sql"):
+                        try:
+                            conn.execute(o["sql"])
+                        except Exception:
+                            pass
+
+                conn.commit()
+                with open(ddir / f"{dname}.sql", "w", encoding="utf-8") as sf:
+                    for line in conn.iterdump():
+                        sf.write(f"{line}\n")
+                integrity = conn.execute("PRAGMA integrity_check;").fetchone()
+                conn.close()
+                cf_summary["d1"].append((dname, len(real_tables), total_rows, bool(integrity and integrity[0] == "ok")))
+
+            # KV namespaces (note: pass literal key name — cf CLI encodes positional keys)
+            namespaces, _ = run_cf_json(["kv", "namespaces", "list"])
+            namespaces = namespaces if isinstance(namespaces, list) else []
+            safe_write_json(cf_root / "kv/namespaces.json", namespaces)
+            for ns in namespaces:
+                nsid = ns["id"]
+                title = ns["title"]
+                ndir = cf_root / "kv" / title
+                vdir = ndir / "values"
+                vdir.mkdir(parents=True, exist_ok=True)
+                cf_summary["kvs"].append(title)
+                all_keys = []
+                cursor = None
+                while True:
+                    kcmd = ["kv", "keys", "list", "--namespace-id", nsid, "--limit", "1000"]
+                    if cursor:
+                        kcmd.extend(["--cursor", cursor])
+                    page, _ = run_cf_json(kcmd)
+                    if not isinstance(page, list) or not page:
+                        break
+                    all_keys.extend(page)
+                    if len(page) < 1000:
+                        break
+                    cursor = page[-1].get("name")
+                    if not cursor:
+                        break
+                safe_write_json(ndir / "keys.json", all_keys)
+                for k in all_keys:
+                    kname = k["name"]
+                    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", kname)
+                    res = run_cf_raw(["kv", "keys", "get", kname, "--namespace-id", nsid], text=False)
+                    if res.returncode == 0:
+                        ext = ".json" if res.stdout.lstrip().startswith((b"{", b"[")) else ".bin"
+                        (vdir / f"{safe_name}{ext}").write_bytes(res.stdout)
+
+            # R2 buckets (paginated --per-page 1000 + --start-after, literal keys, throttled)
+            bdata, _ = run_cf_json(["r2", "buckets", "list"])
+            if bdata is not None:
+                safe_write_json(cf_root / "r2/buckets.json", bdata)
+            buckets = bdata.get("buckets", []) if isinstance(bdata, dict) else (bdata or [])
+            for b in buckets:
+                bname = b["name"]
+                bdir = cf_root / "r2" / bname
+                odir = bdir / "objects"
+                odir.mkdir(parents=True, exist_ok=True)
+                all_objs = []
+                start_after = None
+                while True:
+                    lcmd = ["r2", "objects", "list", "--bucket-name", bname, "--per-page", "1000"]
+                    if start_after is not None:
+                        lcmd.extend(["--start-after", start_after])
+                    page, _ = run_cf_json(lcmd)
+                    items = page if isinstance(page, list) else (page.get("objects", []) if isinstance(page, dict) else [])
+                    if not items:
+                        break
+                    all_objs.extend(items)
+                    if len(items) < 1000:
+                        break
+                    start_after = items[-1]["key"]
+                safe_write_json(bdir / "objects-index.json", all_objs)
+                print(f"  Downloading R2 bucket {bname}: {len(all_objs)} object(s)")
+
+                def dl_one(obj):
+                    key = obj["key"]
+                    expected = obj.get("size")
+                    rel = Path(*[p for p in key.split("/") if p not in ("", ".", "..")])
+                    dest = (odir / rel).resolve()
+                    if not str(dest).startswith(str(odir.resolve())):
+                        return key, False, 0
+                    if dest.exists() and expected is not None and dest.stat().st_size == expected:
+                        return key, True, expected
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    res = run_cf_raw(["r2", "objects", "get", key, "--bucket-name", bname], text=False)
+                    if res.returncode != 0:
+                        return key, False, 0
+                    dest.write_bytes(res.stdout)
+                    return key, True, len(res.stdout)
+
+                ok_cnt = 0
+                total_bytes = 0
+                with ThreadPoolExecutor(max_workers=r2_concurrency) as ex:
+                    for fut in as_completed([ex.submit(dl_one, o) for o in all_objs]):
+                        _, ok, sz = fut.result()
+                        if ok:
+                            ok_cnt += 1
+                            total_bytes += sz
+                cf_summary["r2"].append((bname, ok_cnt, len(all_objs), total_bytes))
+
+# =============================================================================
+# 3. Write Manifest
+# =============================================================================
+if not dry_run:
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = [
+        "# Local Mirror Manifest",
+        "",
+        f"- **Generated:** `{now}`",
+    ]
+    if sync_github:
+        lines.append(f"- **GitHub Mirror:** `{gh_root}` ({len(gh_repos_summary)} repos)")
+    if sync_cf:
+        lines.append(f"- **Cloudflare Mirror:** `{cf_root}`")
+
+    if sync_github:
+        lines += [
+            "",
+            f"## GitHub Repositories ({len(gh_repos_summary)})",
+            "",
+            "| Repository | Branch | HEAD |",
+            "|---|---|---|",
+        ]
+        for r in gh_repos_summary:
+            lines.append(f"| `{r['name']}` | `{r['branch']}` | `{r['head']}` |")
+
+    if sync_cf:
+        lines += [
+            "",
+            "## Cloudflare Exports",
+            "",
+            f"- **Zones ({len(cf_summary['zones'])}):** " + ", ".join(f"`{z}`" for z in sorted(cf_summary["zones"])),
+            f"- **Workers ({len(cf_summary['workers'])}):** " + ", ".join(f"`{w}`" for w in sorted(cf_summary["workers"])),
+            f"- **Pages ({len(cf_summary['pages'])}):** " + ", ".join(f"`{p}`" for p in sorted(cf_summary["pages"])),
+            f"- **KV Namespaces ({len(cf_summary['kvs'])}):** " + ", ".join(f"`{k}`" for k in sorted(cf_summary["kvs"])),
+        ]
+        if cf_summary["d1"]:
+            lines += ["", "### D1 Databases", "", "| Database | Tables | Rows | SQLite Integrity |", "|---|---:|---:|---|"]
+            for dname, tbls, rows, ok in cf_summary["d1"]:
+                lines.append(f"| `{dname}` | {tbls} | {rows} | {'OK' if ok else 'FAIL'} |")
+        if cf_summary["r2"]:
+            lines += ["", "### R2 Buckets", "", "| Bucket | Objects | Bytes |", "|---|---:|---:|"]
+            for bname, okc, tot, bsz in cf_summary["r2"]:
+                lines.append(f"| `{bname}` | {okc}/{tot} | {bsz:,} |")
+
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"Wrote manifest: {manifest_path}")
+PY

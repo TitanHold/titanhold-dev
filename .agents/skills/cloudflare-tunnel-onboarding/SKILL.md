@@ -45,4 +45,10 @@ Use the `cf` CLI (not Wrangler) when inspecting Cloudflare resources; do **not**
    curl -fsS http://127.0.0.1:20241/metrics | grep cloudflared_tunnel_ha_connections
    titanhold-devd doctor --config /etc/titanhold-dev/node.toml
    ```
-4. **Troubleshooting `302` redirects**: If `titanhold-devd` logs `UnexpectedRedirect` (`302` to `*.cloudflareaccess.com`), the Access policy is missing a `Service Auth` rule matching the Service Token.
+4. **Optional workspace mirror** (after `gh` and `cf` auth):
+   ```bash
+   /opt/titanhold-dev/guest/scripts/sync-workspace.sh --dry-run
+   /opt/titanhold-dev/guest/scripts/sync-workspace.sh
+   ```
+   Exports accessible GitHub repos to `~/github/` (excluding `TitanHold/guap-ai` unless `--include-guap-ai` is passed) and Cloudflare configs, Workers code, Pages, D1, KV, and R2 to `~/cloudflare/` without exporting Worker secret values or Tunnel tokens.
+5. **Troubleshooting `302` redirects**: If `titanhold-devd` logs `UnexpectedRedirect` (`302` to `*.cloudflareaccess.com`), the Access policy is missing a `Service Auth` rule matching the Service Token.

@@ -113,7 +113,7 @@ Inside the guest VM after running `guest/scripts/enroll-node.sh`:
 - `crates/titanhold-intel-proto/` — Shared `ops.titanhold.ca` wire protocol, `AGENT_ID_RE` validator, redactor, and `format_ops_host_summary`.
 - `crates/titanhold-devd/` — In-VM daemon (`run`, `oneshot`, `pair`, `task next|report`, `mcp-stdio`, `doctor`, `validate-config`).
 - `schemas/` — Draft 2020-12 JSON Schemas ([heartbeat.v1.schema.json](schemas/heartbeat.v1.schema.json), [task-report.v1.schema.json](schemas/task-report.v1.schema.json)) and [node-config.example.toml](schemas/node-config.example.toml).
-- `guest/` — Ubuntu 24.04 bootstrap/enrollment scripts, cloud-init templates, systemd units, and Packer HCL2 template.
+- `guest/` — Ubuntu 24.04 bootstrap/enrollment/workspace-sync scripts (`bootstrap-ubuntu2404.sh`, `enroll-node.sh`, `sync-workspace.sh`), cloud-init templates, systemd units, and Packer HCL2 template.
 - `hypervisors/` — Hyper-V Gen 2 PowerShell module (P1), KVM script (P2), and macOS Lima `vz` config (P3).
 - `docs/` — [Architecture](docs/architecture.md), [Hypervisor Matrix](docs/hypervisor-matrix.md), and [TitanHold-Intel Contract](docs/titanhold-intel-contract.md).
 - `.agents/skills/` — Workspace Antigravity runbook skills.

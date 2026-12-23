@@ -40,3 +40,4 @@ Use this workflow when deploying or managing **TitanHold-Dev** nodes on Windows 
 
 - Secure Boot failures: verify `SecureBootTemplate` equals `MicrosoftUEFICertificateAuthority`.
 - Missing `GuestIPv4` / `GuestFqdn`: verify `hv_kvp_daemon` is active inside Ubuntu.
+- Temporary host-to-guest SSH blocked by `ufw`: use `TITANHOLD_ALLOW_LAN_SSH=subnet` during bootstrap or add a subnet-scoped rule (`sudo ufw allow from <local-cidr> to any port 22 proto tcp`) and delete it once Cloudflare Tunnel + Remote Control are verified.
