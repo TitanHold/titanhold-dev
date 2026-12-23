@@ -10,6 +10,8 @@ INTEL_URL="https://ops.titanhold.ca"
 HOST_OS="windows"
 ENVIRONMENT="dev"
 SSH_CA_FILE=""
+GIT_NAME=""
+GIT_EMAIL=""
 AGY_USER="${TITANHOLD_USER:-titanhold}"
 
 usage() {
@@ -22,6 +24,8 @@ Options:
   --host-os <os>          Host OS family: windows | linux | mac_os (default: windows)
   --environment <env>     Deployment environment label (default: dev)
   --ssh-ca-file <path>    Optional path to Cloudflare SSH CA public key to trust
+  --git-name <name>       Optional non-secret git global user.name for the guest operator
+  --git-email <email>     Optional non-secret git global user.email for the guest operator
   --agy-user <user>       Guest Linux user running agy (default: titanhold)
   -h, --help              Show this help message
 
@@ -30,8 +34,10 @@ Required secrets (via environment or silent prompt):
   CF_ACCESS_CLIENT_ID
   CF_ACCESS_CLIENT_SECRET
 
-Optional secret (via environment):
+Optional secrets (via environment; never argv):
   TITANHOLD_INTEL_HMAC_KEY
+  CLOUDFLARE_API_TOKEN    Optional scoped token for unattended cf CLI (saved to 0600 ~/.config/titanhold/cf.env)
+  CLOUDFLARE_ACCOUNT_ID   Optional account ID paired with CLOUDFLARE_API_TOKEN
 EOF
 }
 
@@ -42,6 +48,8 @@ while [[ $# -gt 0 ]]; do
     --host-os) HOST_OS="${2:-}"; shift 2 ;;
     --environment) ENVIRONMENT="${2:-}"; shift 2 ;;
     --ssh-ca-file) SSH_CA_FILE="${2:-}"; shift 2 ;;
+    --git-name) GIT_NAME="${2:-}"; shift 2 ;;
+    --git-email) GIT_EMAIL="${2:-}"; shift 2 ;;
     --agy-user) AGY_USER="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *)
@@ -98,6 +106,7 @@ AGY_HOME="/home/${AGY_USER}"
 TITANHOLD_CFG_DIR="${AGY_HOME}/.config/titanhold"
 ACCESS_JSON="${TITANHOLD_CFG_DIR}/access-token-mcp.json"
 HARNESS_KEY_JSON="${TITANHOLD_CFG_DIR}/harness-key.json"
+CF_ENV_FILE="${TITANHOLD_CFG_DIR}/cf.env"
 AGY_CFG_DIR="${AGY_HOME}/.gemini/config"
 AGY_CFG_FILE="${AGY_CFG_DIR}/config.json"
 AGY_MCP_FILE="${AGY_CFG_DIR}/mcp_config.json"
@@ -162,7 +171,37 @@ JQ_CID="${CF_ACCESS_CLIENT_ID}" JQ_CSEC="${CF_ACCESS_CLIENT_SECRET}" \
 chown "${AGY_USER}:${AGY_USER}" "${TMP_ACC}"
 chmod 0600 "${TMP_ACC}"
 mv "${TMP_ACC}" "${ACCESS_JSON}"
+
+CF_ENV_WRITTEN="false"
+if [[ -n "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+  TMP_CF="$(mktemp "${TITANHOLD_CFG_DIR}/.cf.env.XXXXXX")"
+  {
+    printf 'CLOUDFLARE_API_TOKEN=%s\n' "${CLOUDFLARE_API_TOKEN}"
+    if [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
+      printf 'CLOUDFLARE_ACCOUNT_ID=%s\n' "${CLOUDFLARE_ACCOUNT_ID}"
+    fi
+  } > "${TMP_CF}"
+  chown "${AGY_USER}:${AGY_USER}" "${TMP_CF}"
+  chmod 0600 "${TMP_CF}"
+  mv "${TMP_CF}" "${CF_ENV_FILE}"
+  CF_ENV_WRITTEN="true"
+fi
 umask "${OLD_UMASK}"
+
+echo "[2b/6] Configuring non-secret git defaults for ${AGY_USER}..."
+su - "${AGY_USER}" -c '
+  set -euo pipefail
+  git config --global init.defaultBranch main
+  git config --global pull.rebase true
+  git config --global core.autocrlf input
+  git config --global fetch.prune true
+'
+if [[ -n "${GIT_NAME}" ]]; then
+  sudo -u "${AGY_USER}" -H git config --global user.name "${GIT_NAME}"
+fi
+if [[ -n "${GIT_EMAIL}" ]]; then
+  sudo -u "${AGY_USER}" -H git config --global user.email "${GIT_EMAIL}"
+fi
 
 echo "[3/6] Configuring optional Cloudflare SSH CA trust..."
 if [[ -n "${SSH_CA_FILE}" ]]; then
@@ -219,6 +258,15 @@ if [[ -f "${HARNESS_KEY_JSON}" ]]; then
 fi
 systemctl enable --now agy-remote-control-ensure.service || true
 
+if [[ "${CF_ENV_WRITTEN}" == "true" ]]; then
+  CF_NEXT_STEP="  5. Optional unattended cf CLI token saved to 0600 ${CF_ENV_FILE} (source on demand; do not shadow OAuth):
+       set -a && source ${CF_ENV_FILE} && set +a && cf auth whoami"
+else
+  CF_NEXT_STEP="  5. Authenticate Cloudflare cf CLI (no token stored on disk unless CLOUDFLARE_API_TOKEN was supplied):
+       cf auth login --no-browser
+       cf auth whoami"
+fi
+
 cat <<EOF
 
 Enrollment complete for node '${NODE_ID}' (${INTEL_URL%/}).
@@ -230,10 +278,16 @@ Next steps (run as ${AGY_USER}):
        titanhold-devd pair --config /etc/titanhold-dev/node.toml
   3. Start the heartbeat daemon:
        sudo systemctl start titanhold-devd.service
-  4. Sign in to Antigravity and start persistent Remote Control:
+  4. Configure git identity (if --git-name/--git-email were omitted) and authenticate GitHub (zero stored PATs):
+       git config --global user.name "Your Name"
+       git config --global user.email "you@example.com"
+       gh auth login --git-protocol https
+       gh auth setup-git
+${CF_NEXT_STEP}
+  6. Sign in to Antigravity and start persistent Remote Control:
        agy
        agy remote-control start --name "${NODE_ID}"
        agy remote-control status
-  5. Verify health:
+  7. Verify health:
        titanhold-devd doctor --config /etc/titanhold-dev/node.toml
 EOF

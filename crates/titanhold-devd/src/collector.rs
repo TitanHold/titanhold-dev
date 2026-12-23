@@ -277,6 +277,58 @@ pub async fn collect_snapshot(cfg: &NodeConfig, seq: u64, spool_depth: usize) ->
     }
 }
 
+/// Evaluates whether global `git` identity (`user.name` and `user.email`) is configured.
+pub fn evaluate_git_identity(name: Option<&str>, email: Option<&str>) -> DoctorCheck {
+    let clean_name = name.map(str::trim).filter(|s| !s.is_empty());
+    let clean_email = email.map(str::trim).filter(|s| !s.is_empty());
+    match (clean_name, clean_email) {
+        (Some(n), Some(e)) => DoctorCheck {
+            name: "git_identity".to_string(),
+            ok: true,
+            detail: format!("{n} <{e}>"),
+        },
+        _ => DoctorCheck {
+            name: "git_identity".to_string(),
+            ok: false,
+            detail: "incomplete (pass --git-name/--git-email to enroll-node.sh or run git config --global user.name / user.email)".to_string(),
+        },
+    }
+}
+
+/// Evaluates `cf` CLI auth readiness using live `cf auth whoami` status and optional `0600 cf.env`.
+pub fn evaluate_cf_auth(whoami_ok: bool, cf_env_path: &Path) -> DoctorCheck {
+    if whoami_ok {
+        return DoctorCheck {
+            name: "cf_auth".to_string(),
+            ok: true,
+            detail: "authenticated (cf auth whoami)".to_string(),
+        };
+    }
+    if cf_env_path.is_file() {
+        let perms_ok = crate::config::check_restrictive_permissions(cf_env_path).is_ok();
+        return DoctorCheck {
+            name: "cf_auth".to_string(),
+            ok: perms_ok,
+            detail: if perms_ok {
+                format!(
+                    "{} (present, 0600-safe; source before running cf)",
+                    cf_env_path.display()
+                )
+            } else {
+                format!(
+                    "{} (INSECURE permissions; expected 0600)",
+                    cf_env_path.display()
+                )
+            },
+        };
+    }
+    DoctorCheck {
+        name: "cf_auth".to_string(),
+        ok: false,
+        detail: "not authenticated (run: cf auth login --no-browser, or provide CLOUDFLARE_API_TOKEN to enroll-node.sh)".to_string(),
+    }
+}
+
 /// Runs local readiness checks for hypervisor integration, tooling, and Antigravity runtime.
 pub async fn run_doctor(cfg: Option<&NodeConfig>) -> DoctorReport {
     let hypervisor = detect_hypervisor_live();
@@ -285,13 +337,11 @@ pub async fn run_doctor(cfg: Option<&NodeConfig>) -> DoctorReport {
 
     let mut checks = Vec::new();
 
+    let git_version = run_command_stdout("git", &["--version"]).await;
     checks.push(DoctorCheck {
         name: "git_sha256".to_string(),
-        ok: run_command_stdout("git", &["--version"])
-            .await
-            .is_some_and(|v| parse_git_sha256_capable(&v)),
-        detail: run_command_stdout("git", &["--version"])
-            .await
+        ok: git_version.as_deref().is_some_and(parse_git_sha256_capable),
+        detail: git_version
             .map(|v| v.trim().to_string())
             .unwrap_or_else(|| "git not found".to_string()),
     });
@@ -313,6 +363,38 @@ pub async fn run_doctor(cfg: Option<&NodeConfig>) -> DoctorReport {
                 .unwrap_or_else(|| format!("{program} not installed on PATH")),
         });
     }
+
+    let git_name = run_command_stdout("git", &["config", "--global", "user.name"]).await;
+    let git_email = run_command_stdout("git", &["config", "--global", "user.email"]).await;
+    checks.push(evaluate_git_identity(
+        git_name.as_deref(),
+        git_email.as_deref(),
+    ));
+
+    let gh_auth_ok = run_command_stdout("gh", &["auth", "status"])
+        .await
+        .is_some();
+    checks.push(DoctorCheck {
+        name: "gh_auth".to_string(),
+        ok: gh_auth_ok,
+        detail: if gh_auth_ok {
+            "authenticated (gh auth status)".to_string()
+        } else {
+            "not authenticated (run: gh auth login --git-protocol https && gh auth setup-git)"
+                .to_string()
+        },
+    });
+
+    let cf_whoami_ok = run_command_stdout("cf", &["auth", "whoami"])
+        .await
+        .is_some_and(|s| !s.trim().is_empty());
+    let cf_env_path = cfg
+        .and_then(|c| c.harness_key_path.parent().map(|p| p.join("cf.env")))
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/home/titanhold".to_string());
+            PathBuf::from(home).join(".config/titanhold/cf.env")
+        });
+    checks.push(evaluate_cf_auth(cf_whoami_ok, &cf_env_path));
 
     if let Some(c) = cfg {
         checks.push(DoctorCheck {
@@ -591,5 +673,30 @@ mod tests {
         assert!(parse_git_sha256_capable("git version 3.0.0"));
         assert!(!parse_git_sha256_capable("git version 2.40.9"));
         assert!(!parse_git_sha256_capable("git version 1.9.5"));
+    }
+
+    #[test]
+    fn evaluates_git_identity_and_cf_auth_readiness() {
+        let ok = evaluate_git_identity(Some("Andrew Paolucci\n"), Some("andrew@paolucci.ca\n"));
+        assert!(ok.ok);
+        assert_eq!(ok.detail, "Andrew Paolucci <andrew@paolucci.ca>");
+
+        let missing = evaluate_git_identity(Some("Andrew Paolucci"), Some("   "));
+        assert!(!missing.ok);
+
+        let missing_cf = Path::new("/nonexistent/titanhold/cf.env");
+        assert!(evaluate_cf_auth(true, missing_cf).ok);
+        assert!(!evaluate_cf_auth(false, missing_cf).ok);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cf_file = tempfile::NamedTempFile::new().unwrap();
+            fs::write(cf_file.path(), "CLOUDFLARE_API_TOKEN=redacted\n").unwrap();
+            fs::set_permissions(cf_file.path(), fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!evaluate_cf_auth(false, cf_file.path()).ok);
+            fs::set_permissions(cf_file.path(), fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(evaluate_cf_auth(false, cf_file.path()).ok);
+        }
     }
 }

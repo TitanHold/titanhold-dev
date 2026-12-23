@@ -27,13 +27,17 @@ Use the `cf` CLI (not Wrangler) when inspecting Cloudflare resources; do **not**
      --intel-url https://ops.titanhold.ca \
      --host-os <windows|linux|mac_os> \
      --environment dev \
+     --git-name "<Name>" \
+     --git-email "<email>" \
      --ssh-ca-file /path/to/cloudflare_ssh_ca.pub
    ```
-   This writes `0640 /etc/titanhold-dev/node.toml`, `0600 /etc/titanhold-dev/secrets.env`, `0600 ~/.config/titanhold/access-token-mcp.json` (via env-fed `jq`, never `--arg`), and zero-secret `0600 ~/.gemini/config/mcp_config.json`.
-2. **Pair and start `titanhold-devd`** as `titanhold`:
+   This writes `0640 /etc/titanhold-dev/node.toml`, `0600 /etc/titanhold-dev/secrets.env`, `0600 ~/.config/titanhold/access-token-mcp.json` (via env-fed `jq`, never `--arg`), optional `0600 ~/.config/titanhold/cf.env` (when `CLOUDFLARE_API_TOKEN` is supplied via env), non-secret global `git` defaults, and zero-secret `0600 ~/.gemini/config/mcp_config.json`.
+2. **Pair, authenticate `gh`/`cf`, and start `titanhold-devd`** as `titanhold`:
    ```bash
    titanhold-devd pair --config /etc/titanhold-dev/node.toml
    sudo systemctl start titanhold-devd.service
+   gh auth login --git-protocol https && gh auth setup-git
+   cf auth login --no-browser && cf auth whoami   # or source ~/.config/titanhold/cf.env
    ```
 3. **Verify health**:
    ```bash

@@ -130,9 +130,13 @@ fi
 "${TITANHOLD_VENV_DIR}/bin/pip" install --upgrade pip
 "${TITANHOLD_VENV_DIR}/bin/pip" install --upgrade google-antigravity
 
-echo "[7/9] Installing Rust stable toolchain and Antigravity CLI (agy) for ${TITANHOLD_USER}..."
+echo "[7/9] Installing Rust stable toolchain, git defaults, and Antigravity CLI (agy) for ${TITANHOLD_USER}..."
 su - "${TITANHOLD_USER}" -c '
   set -euo pipefail
+  git config --global init.defaultBranch main
+  git config --global pull.rebase true
+  git config --global core.autocrlf input
+  git config --global fetch.prune true
   if ! command -v rustup >/dev/null 2>&1; then
     curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --component clippy,rustfmt
   fi

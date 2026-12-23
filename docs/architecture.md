@@ -31,8 +31,9 @@ TitanHold-Dev provides reproducible, ephemeral-friendly **Ubuntu 24.04 LTS** hea
 | `CF_ACCESS_CLIENT_ID` / `SECRET` | `/etc/titanhold-dev/secrets.env` (`0600 root:root`) & `~/.config/titanhold/access-token-mcp.json` (`0600 titanhold`) | `titanhold-devd` (`run`, `pair`, `task`, `mcp-stdio`) |
 | `thk_*` (`agent_key`) | `~/.config/titanhold/harness-key.json` (`0600 titanhold`) | `titanhold-devd` (`run`, `oneshot`, `task`, `mcp-stdio`) |
 | `TITANHOLD_INTEL_HMAC_KEY` | `/etc/titanhold-dev/secrets.env` (`0600 root:root`, optional) | `titanhold-devd` (`X-TitanHold-Signature`) |
+| `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` | `~/.config/titanhold/cf.env` (`0600 titanhold`, optional) | Operator `cf` CLI (sourced on demand so interactive OAuth is not shadowed) |
 
-`enroll-node.sh` passes secrets to `jq` exclusively via environment variables (`env.JQ_CID` / `env.JQ_CSEC`), never via `--arg` on CLI argv. `node.toml` enforces `#[serde(deny_unknown_fields)]` so accidental secret keys fail validation.
+`enroll-node.sh` passes secrets to `jq` exclusively via environment variables (`env.JQ_CID` / `env.JQ_CSEC`), never via `--arg` on CLI argv, and supports non-secret `--git-name`/`--git-email` flags with zero stored GitHub PATs (use interactive `gh auth login --git-protocol https && gh auth setup-git`). `node.toml` enforces `#[serde(deny_unknown_fields)]` so accidental secret keys fail validation.
 
 ## 5. Offline Resilience (Secret-Free Spool)
 
