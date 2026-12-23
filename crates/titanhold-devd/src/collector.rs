@@ -705,11 +705,11 @@ mod tests {
 
     #[test]
     fn evaluates_git_identity_and_cf_auth_readiness() {
-        let ok = evaluate_git_identity(Some("Andrew Paolucci\n"), Some("andrew@paolucci.ca\n"));
+        let ok = evaluate_git_identity(Some("Dev User\n"), Some("dev@example.com\n"));
         assert!(ok.ok);
-        assert_eq!(ok.detail, "Andrew Paolucci <andrew@paolucci.ca>");
+        assert_eq!(ok.detail, "Dev User <dev@example.com>");
 
-        let missing = evaluate_git_identity(Some("Andrew Paolucci"), Some("   "));
+        let missing = evaluate_git_identity(Some("Dev User"), Some("   "));
         assert!(!missing.ok);
 
         let missing_cf = Path::new("/nonexistent/titanhold/cf.env");

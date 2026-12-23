@@ -1,9 +1,9 @@
 # TitanHold-Dev
 
-> **Status: Alpha Groundwork — Under Active Development.**
-> Interfaces, Packer templates, and host deployment scripts are actively evolving against the live **TitanHold-Intel** operations hub (`https://ops.titanhold.ca`).
+> [!WARNING]
+> **Status: Alpha — Active Development, Not Ready for Public Use.** `titanhold-dev` is in an early Alpha stage and under active development; APIs, interfaces, Packer templates, and host deployment scripts may change without notice and it is not yet ready for production or public use. Beta builds are planned for Q1 2027.
 
-**TitanHold-Dev** is a hardened Ubuntu 24.04 LTS headless **Google Antigravity** development appliance deployable across local hypervisors — **Windows Hyper-V Generation 2 (Priority 1)**, **Linux KVM/libvirt (Priority 2)**, and **macOS Apple Virtualization.framework (Priority 3)** — managed and monitored over outbound-only **Cloudflare Tunnel + Cloudflare Access Service Tokens** and integrated directly with **TitanHold-Intel (`https://ops.titanhold.ca`)**.
+**TitanHold-Dev** is a hardened Ubuntu 24.04 LTS headless **Google Antigravity** development appliance deployable across local hypervisors — **Windows Hyper-V Generation 2 (Priority 1)**, **Linux KVM/libvirt (Priority 2)**, and **macOS Apple Virtualization.framework (Priority 3)** — managed and monitored over outbound-only **Cloudflare Tunnel + Cloudflare Access Service Tokens** and integrated directly with a **TitanHold-Intel** operations hub (defaults to `https://ops.titanhold.ca`; configurable via `intel_base_url` in `node.toml`, `-IntelBaseUrl` on Hyper-V, or `--intel-url` on Linux/macOS for self-hosted deployments).
 
 ## Architecture
 
