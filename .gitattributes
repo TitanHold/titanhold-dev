@@ -2,6 +2,7 @@
 .gitattributes text eol=lf
 *.sh text eol=lf
 *.service text eol=lf
+*.timer text eol=lf
 *.tmpl text eol=lf
 *.hcl text eol=lf
 *.rs text eol=lf

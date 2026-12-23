@@ -13,6 +13,7 @@ SSH_CA_FILE=""
 GIT_NAME=""
 GIT_EMAIL=""
 AGY_USER="${TITANHOLD_USER:-titanhold}"
+ENABLE_TASK_WORKER="false"
 
 usage() {
   cat <<'EOF'
@@ -27,6 +28,7 @@ Options:
   --git-name <name>       Optional non-secret git global user.name for the guest operator
   --git-email <email>     Optional non-secret git global user.email for the guest operator
   --agy-user <user>       Guest Linux user running agy (default: titanhold)
+  --enable-task-worker    Enable opt-in titanhold-task-worker.timer to poll ops.titanhold.ca
   -h, --help              Show this help message
 
 Required secrets (via environment or silent prompt):
@@ -51,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --git-name) GIT_NAME="${2:-}"; shift 2 ;;
     --git-email) GIT_EMAIL="${2:-}"; shift 2 ;;
     --agy-user) AGY_USER="${2:-}"; shift 2 ;;
+    --enable-task-worker) ENABLE_TASK_WORKER="true"; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
       echo "error: unknown option: $1" >&2
@@ -257,6 +260,9 @@ if [[ -f "${HARNESS_KEY_JSON}" ]]; then
   systemctl start titanhold-devd.service
 fi
 systemctl enable --now agy-remote-control-ensure.service || true
+if [[ "${ENABLE_TASK_WORKER}" == "true" ]]; then
+  systemctl enable --now titanhold-task-worker.timer || true
+fi
 
 if [[ "${CF_ENV_WRITTEN}" == "true" ]]; then
   CF_NEXT_STEP="  5. Optional unattended cf CLI token saved to 0600 ${CF_ENV_FILE} (source on demand; do not shadow OAuth):
@@ -293,4 +299,7 @@ ${CF_NEXT_STEP}
   8. Optional: mirror accessible GitHub repos and Cloudflare configs/data locally:
        /opt/titanhold-dev/guest/scripts/sync-workspace.sh --dry-run
        /opt/titanhold-dev/guest/scripts/sync-workspace.sh
+  9. Optional: preview and enable the autonomous ops.titanhold.ca task worker timer (disabled by default):
+       /opt/titanhold-dev/guest/scripts/run-ops-task.sh --peek-only
+       sudo systemctl enable --now titanhold-task-worker.timer
 EOF

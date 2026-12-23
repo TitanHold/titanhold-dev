@@ -94,6 +94,8 @@ enum TaskCommands {
         secrets_file: Option<PathBuf>,
         #[arg(long)]
         peek: bool,
+        #[arg(long)]
+        no_idle_patrol: bool,
     },
     /// Report progress, completion, blocker, or release for an active task.
     Report {
@@ -289,6 +291,7 @@ async fn dispatch(cli: Cli) -> Result<(), String> {
                 config,
                 secrets_file,
                 peek,
+                no_idle_patrol,
             } => {
                 let cfg = NodeConfig::load_from_path(&config).map_err(|e| e.to_string())?;
                 let secrets =
@@ -297,7 +300,10 @@ async fn dispatch(cli: Cli) -> Result<(), String> {
                 let creds =
                     load_harness_credentials(&cfg.harness_key_path).map_err(|e| e.to_string())?;
                 let client = IntelClient::new(&cfg, secrets).map_err(|e| e.to_string())?;
-                let req = ClaimNextTaskRequest::new(creds.agent_id, creds.agent_key, !peek);
+                let mut req = ClaimNextTaskRequest::new(creds.agent_id, creds.agent_key, !peek);
+                if no_idle_patrol {
+                    req.allow_idle_patrol = Some(false);
+                }
                 let resp = client
                     .claim_next_task(&req)
                     .await

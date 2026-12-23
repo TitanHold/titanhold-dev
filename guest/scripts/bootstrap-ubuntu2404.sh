@@ -202,7 +202,12 @@ systemctl disable --now cloudflared.service >/dev/null 2>&1 || true
 
 echo "[9/9] Installing systemd units and enabling linger for ${TITANHOLD_USER}..."
 if [[ -d "${SYSTEMD_SRC_DIR}" ]]; then
-  for unit in titanhold-cloudflared.service titanhold-devd.service agy-remote-control-ensure.service; do
+  for unit in \
+    titanhold-cloudflared.service \
+    titanhold-devd.service \
+    agy-remote-control-ensure.service \
+    titanhold-task-worker.service \
+    titanhold-task-worker.timer; do
     if [[ -f "${SYSTEMD_SRC_DIR}/${unit}" ]]; then
       install -m 0644 "${SYSTEMD_SRC_DIR}/${unit}" "/etc/systemd/system/${unit}"
     fi

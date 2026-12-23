@@ -1,0 +1,14 @@
+[Unit]
+Description=Poll ops.titanhold.ca for eligible tasks every 5 minutes (opt-in)
+ConditionPathExists=/etc/titanhold-dev/node.toml
+ConditionPathExists=/home/titanhold/.config/titanhold/harness-key.json
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=30s
+Persistent=false
+Unit=titanhold-task-worker.service
+
+[Install]
+WantedBy=timers.target

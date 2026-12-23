@@ -51,4 +51,10 @@ Use the `cf` CLI (not Wrangler) when inspecting Cloudflare resources; do **not**
    /opt/titanhold-dev/guest/scripts/sync-workspace.sh
    ```
    Exports accessible GitHub repos to `~/github/` (excluding `TitanHold/guap-ai` unless `--include-guap-ai` is passed) and Cloudflare configs, Workers code, Pages, D1, KV, and R2 to `~/cloudflare/` without exporting Worker secret values or Tunnel tokens.
-5. **Troubleshooting `302` redirects**: If `titanhold-devd` logs `UnexpectedRedirect` (`302` to `*.cloudflareaccess.com`), the Access policy is missing a `Service Auth` rule matching the Service Token.
+5. **Optional autonomous ops task worker** (installed disabled by default; enable only after `agy`, `gh`, and `cf` sign-in are verified):
+   ```bash
+   /opt/titanhold-dev/guest/scripts/run-ops-task.sh --peek-only
+   sudo systemctl enable --now titanhold-task-worker.timer
+   ```
+   Tune behavior without secrets via `/etc/titanhold-dev/task-worker.env` (`TASK_WORKER_MODE`, `TASK_WORKER_TIMEOUT`, `TASK_WORKER_MIN_QUOTA_PCT`, `TASK_WORKER_ALLOW_IDLE_PATROL`).
+6. **Troubleshooting `302` redirects**: If `titanhold-devd` logs `UnexpectedRedirect` (`302` to `*.cloudflareaccess.com`), the Access policy is missing a `Service Auth` rule matching the Service Token.
