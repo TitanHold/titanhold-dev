@@ -188,6 +188,32 @@ export PATH
 EOF
 chmod 0644 /etc/profile.d/titanhold-dev-path.sh
 
+# Grant unprivileged user namespaces exclusively to agy so 'auto' mode sandboxing
+# works on Ubuntu 24.04 while keeping kernel.apparmor_restrict_unprivileged_userns=1.
+TITANHOLD_HOME="$(getent passwd "${TITANHOLD_USER}" | cut -d: -f6)"
+if [[ -d /etc/apparmor.d && -n "${TITANHOLD_HOME}" ]]; then
+  cat > /etc/apparmor.d/titanhold-agy <<EOF
+# Managed by TitanHold-Dev bootstrap-ubuntu2404.sh
+# Allows unprivileged user namespaces exclusively for agy 'auto' mode sandboxing
+# while keeping kernel.apparmor_restrict_unprivileged_userns = 1 globally.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile titanhold-agy ${TITANHOLD_HOME}/.local/bin/agy flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/titanhold-agy>
+}
+EOF
+  chown root:root /etc/apparmor.d/titanhold-agy
+  chmod 0644 /etc/apparmor.d/titanhold-agy
+  if command -v apparmor_parser >/dev/null 2>&1 && [[ -d /sys/kernel/security/apparmor ]]; then
+    apparmor_parser -r /etc/apparmor.d/titanhold-agy
+  fi
+fi
+
 echo "[8/9] Installing cloudflared (default unconfigured service disabled)..."
 if ! command -v cloudflared >/dev/null 2>&1; then
   install -d -m 0755 /usr/share/keyrings

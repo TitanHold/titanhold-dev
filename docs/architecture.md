@@ -13,6 +13,7 @@ TitanHold-Dev provides reproducible, ephemeral-friendly **Ubuntu 24.04 LTS** hea
 | **Guest <-> Cloudflare Edge** | Outbound `cloudflared` tunnel using `TUNNEL_TOKEN` from `0600` `EnvironmentFile` (never visible in `/proc/<pid>/cmdline`). |
 | **Guest <-> `ops.titanhold.ca`** | HTTPS only (loopback HTTP allowed exclusively in local tests with `allow_insecure_loopback = true`). Requests carry `CF-Access-Client-Id`, `CF-Access-Client-Secret`, `X-TitanHold-Content-SHA256`, optional `X-TitanHold-Signature`, and NO `Origin` header. Redirects are rejected (`Policy::none()`). |
 | **LLM Context <-> Credentials** | `titanhold-devd mcp-stdio` keeps `CF-Access-*` and `thk_*` keys strictly inside `0600` files; newly issued `thk_*` keys from `titanhold_agent_pair` are saved atomically (`0600`) and scrubbed from stdout JSON-RPC responses before reaching LLM context. |
+| **In-Guest `agy` Sandbox** | Scoped AppArmor 4.0 profile (`/etc/apparmor.d/titanhold-agy`, `flags=(unconfined) { userns, }`) grants unprivileged user namespaces exclusively to `~/.local/bin/agy` so `agy` `'auto'` mode sandboxing works while keeping Ubuntu 24.04's global `kernel.apparmor_restrict_unprivileged_userns = 1` hardening enabled. |
 | **`TitanHold/guap-ai` Isolation** | Monitoring-only CI metadata, one-way workstation heartbeats, and workstation-pinned local tasks (`target_agent != "any"`, never cloud API runners). Zero PAT code reads, diffs, docs indexing, R2 code archives, or `127.0.0.1:9931` bridging. |
 
 ## 3. Boot Integrity Posture
