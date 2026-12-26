@@ -44,6 +44,8 @@ pub enum ConfigError {
     MissingSecret(&'static str),
     #[error("empty environment name")]
     EmptyEnvironment,
+    #[error("invalid agy_user '{0}'; expected ^[a-z_][a-z0-9_-]{{0,31}}$")]
+    InvalidAgyUser(String),
     #[error("max_spool_entries must be at least 1")]
     InvalidSpoolCapacity,
 }
@@ -237,6 +239,7 @@ impl NodeConfig {
     /// Validates identifiers, URL TLS policy, and clamps interval and TTL bounds.
     pub fn validate(&mut self) -> Result<(), ConfigError> {
         validate_node_id(&self.node_id)?;
+        validate_agy_user(&self.agy_user)?;
         if self.environment.trim().is_empty() {
             return Err(ConfigError::EmptyEnvironment);
         }
@@ -262,6 +265,25 @@ impl NodeConfig {
     pub fn normalized_intel_base_url(&self) -> &str {
         self.intel_base_url.trim_end_matches('/')
     }
+}
+
+/// Validates a POSIX username for `agy_user` (`^[a-z_][a-z0-9_-]{0,31}$`).
+pub fn validate_agy_user(user: &str) -> Result<(), ConfigError> {
+    let bytes = user.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 {
+        return Err(ConfigError::InvalidAgyUser(user.to_string()));
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first == b'_') {
+        return Err(ConfigError::InvalidAgyUser(user.to_string()));
+    }
+    if !bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return Err(ConfigError::InvalidAgyUser(user.to_string()));
+    }
+    Ok(())
 }
 
 /// Enforces HTTPS for `intel_base_url`, allowing HTTP only when explicitly enabled for loopback.
@@ -474,8 +496,21 @@ pub fn save_harness_credentials_atomic(
         })?;
     }
 
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static CRED_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = CRED_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let rand = RandomState::new().hash_one((std::process::id(), nanos, seq));
     let tmp_name = format!(
-        ".tmp-{}-{}",
+        ".tmp-{}-{}-{rand:016x}",
         path.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("harness-key"),
@@ -489,24 +524,53 @@ pub fn save_harness_credentials_atomic(
         })?;
     bytes.push(b'\n');
 
-    fs::write(&tmp_path, bytes).map_err(|err| ConfigError::WriteCredentials {
-        path: tmp_path.clone(),
-        reason: err.to_string(),
-    })?;
+    let mut open_opts = fs::OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+
+    let mut file = open_opts
+        .open(&tmp_path)
+        .map_err(|err| ConfigError::WriteCredentials {
+            path: tmp_path.clone(),
+            reason: err.to_string(),
+        })?;
+
+    let write_res = (|| -> std::io::Result<()> {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::WriteCredentials {
+            path: tmp_path,
+            reason: err.to_string(),
+        });
+    }
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600)).map_err(|err| {
-            ConfigError::WriteCredentials {
-                path: tmp_path.clone(),
+        if let Err(err) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600)) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ConfigError::WriteCredentials {
+                path: tmp_path,
                 reason: err.to_string(),
-            }
-        })?;
+            });
+        }
     }
-    fs::rename(&tmp_path, path).map_err(|err| ConfigError::WriteCredentials {
-        path: path.to_path_buf(),
-        reason: err.to_string(),
-    })?;
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::WriteCredentials {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        });
+    }
     Ok(())
 }
 
@@ -535,7 +599,9 @@ fn parse_env_lines(contents: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::io::Write;
+    #[cfg(unix)]
     use tempfile::{NamedTempFile, TempDir};
 
     #[test]
@@ -572,6 +638,45 @@ watchdog_ttl_secs = 120
         let cfg = NodeConfig::parse_toml(ok, Path::new("node.toml")).unwrap();
         assert_eq!(cfg.heartbeat_interval_secs, MIN_HEARTBEAT_INTERVAL_SECS);
         assert_eq!(cfg.watchdog_ttl_secs, MIN_WATCHDOG_TTL_SECS);
+    }
+
+    #[test]
+    fn validates_agy_user_posix_rules() {
+        assert!(validate_agy_user("titanhold").is_ok());
+        assert!(validate_agy_user("_svc-1").is_ok());
+        assert!(validate_agy_user("a").is_ok());
+        assert!(validate_agy_user(&"a".repeat(32)).is_ok());
+
+        for bad in [
+            "",
+            "../root",
+            "titanhold/evil",
+            "-flag",
+            "Titanhold",
+            "user@host",
+            "user\"injected",
+            "user\nline",
+        ] {
+            assert!(
+                matches!(validate_agy_user(bad), Err(ConfigError::InvalidAgyUser(_))),
+                "expected InvalidAgyUser for {bad:?}"
+            );
+        }
+        assert!(matches!(
+            validate_agy_user(&"a".repeat(33)),
+            Err(ConfigError::InvalidAgyUser(_))
+        ));
+
+        let bad_toml = r#"
+node_id = "titanhold-hv-01"
+environment = "dev"
+intel_base_url = "https://ops.titanhold.ca"
+agy_user = "../root"
+"#;
+        assert!(matches!(
+            NodeConfig::parse_toml(bad_toml, Path::new("node.toml")),
+            Err(ConfigError::InvalidAgyUser(_))
+        ));
     }
 
     #[test]

@@ -135,6 +135,49 @@ def safe_write_json(path: Path, data):
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
+_SAFE_SEG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_GH_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+def safe_path_segment(raw: str, label: str = "resource") -> str | None:
+    """Validate a single remote directory/file name segment against path traversal."""
+    if not isinstance(raw, str):
+        return None
+    name = raw.strip()
+    if (
+        not name
+        or name in (".", "..")
+        or ".." in name
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+        or not _SAFE_SEG_RE.match(name)
+    ):
+        print(f"  [skip] unsafe {label} name rejected: {raw!r}", file=sys.stderr)
+        return None
+    return name
+
+
+def safe_resolve_under(base: Path, rel_parts: list[str]) -> Path | None:
+    """Resolve rel_parts beneath base and reject any sibling-prefix or symlink escape."""
+    cleaned = []
+    for part in rel_parts:
+        if part in ("", ".", "..") or "\\" in part or "\x00" in part:
+            return None
+        cleaned.append(part)
+    if not cleaned:
+        return None
+    base_resolved = base.resolve()
+    candidate = (base_resolved / Path(*cleaned)).resolve()
+    if candidate == base_resolved or not candidate.is_relative_to(base_resolved):
+        return None
+    return candidate
+
+
+# Restrict newly created export directories/files (especially D1/KV/R2 data dumps) to owner-only.
+os.umask(0o077)
+
+
 # =============================================================================
 # 1. GitHub Mirror
 # =============================================================================
@@ -179,7 +222,11 @@ if sync_github:
         gh_root.mkdir(parents=True, exist_ok=True)
 
         def sync_one_repo(full_name: str):
-            dest = gh_root / full_name
+            if not _GH_REPO_RE.match(full_name) or ".." in full_name.split("/"):
+                return full_name, False, "unsafe repository name rejected"
+            dest = safe_resolve_under(gh_root, full_name.split("/"))
+            if dest is None:
+                return full_name, False, "repository path escapes github mirror root"
             dest.parent.mkdir(parents=True, exist_ok=True)
             if (dest / ".git").is_dir():
                 r = run_cmd(["git", "-C", str(dest), "fetch", "--all", "--tags", "--prune", "--quiet"])
@@ -264,6 +311,7 @@ if sync_cf:
     else:
         for sub in ("account", "zones", "workers", "pages", "queues", "tunnels", "zero-trust", "d1", "kv", "r2"):
             (cf_root / sub).mkdir(parents=True, exist_ok=True)
+        cf_root.chmod(0o700)
 
         # Account & account rulesets
         safe_write_json(cf_root / "account/whoami.json", whoami)
@@ -274,7 +322,7 @@ if sync_cf:
         if acct_rulesets is not None:
             safe_write_json(cf_root / "account/rulesets.json", acct_rulesets)
             for rs in (acct_rulesets if isinstance(acct_rulesets, list) else []):
-                rsid = rs.get("id")
+                rsid = safe_path_segment(rs.get("id", ""), "ruleset id")
                 if rsid:
                     rs_detail, _ = run_cf_json(["rulesets", "get", rsid])
                     if rs_detail is not None:
@@ -284,7 +332,7 @@ if sync_cf:
         safe_write_json(cf_root / "zones/zones.json", zones)
         for z in zones:
             zid = z.get("id")
-            zname = z.get("name")
+            zname = safe_path_segment(z.get("name", ""), "zone")
             if not zid or not zname:
                 continue
             zdir = cf_root / "zones" / zname
@@ -303,7 +351,7 @@ if sync_cf:
             if z_rulesets is not None:
                 safe_write_json(zdir / "rulesets.json", z_rulesets)
                 for rs in (z_rulesets if isinstance(z_rulesets, list) else []):
-                    rsid = rs.get("id")
+                    rsid = safe_path_segment(rs.get("id", ""), "zone ruleset id")
                     if rsid:
                         rs_detail, _ = run_cf_json(["rulesets", "get", rsid, "-z", zid])
                         if rs_detail is not None:
@@ -321,7 +369,8 @@ if sync_cf:
         # Workers (metadata, secret names only, version history, extracted modules)
         safe_write_json(cf_root / "workers/scripts-index.json", workers_idx)
         for w in workers_idx:
-            wname = w.get("script_name") or w.get("id")
+            wname_raw = w.get("script_name") or w.get("id")
+            wname = safe_path_segment(wname_raw or "", "worker")
             if not wname:
                 continue
             wdir = cf_root / "workers" / wname
@@ -329,21 +378,21 @@ if sync_cf:
             print(f"  Exporting worker: {wname}")
             cf_summary["workers"].append(wname)
 
-            wmeta, _ = run_cf_json(["workers", "get", wname])
+            wmeta, _ = run_cf_json(["workers", "get", wname_raw])
             if wmeta is not None:
                 safe_write_json(wdir / "worker.json", wmeta)
-            secrets, _ = run_cf_json(["workers", "secrets", "list", "--worker", wname])
+            secrets, _ = run_cf_json(["workers", "secrets", "list", "--worker", wname_raw])
             if secrets is not None:
                 safe_write_json(wdir / "secrets-names.json", secrets)
-            versions, _ = run_cf_json(["workers", "versions", "list", "--worker", wname, "--per-page", "20"])
+            versions, _ = run_cf_json(["workers", "versions", "list", "--worker", wname_raw, "--per-page", "20"])
             if versions is not None:
                 safe_write_json(wdir / "versions.json", versions)
                 vlist = versions if isinstance(versions, list) else versions.get("items", [])
                 if vlist and vlist[0].get("id"):
                     vid = vlist[0]["id"]
-                    vdetail, _ = run_cf_json(["workers", "versions", "get", vid, "--worker", wname, "--include", "modules,sourcemaps"])
+                    vdetail, _ = run_cf_json(["workers", "versions", "get", vid, "--worker", wname_raw, "--include", "modules,sourcemaps"])
                     if vdetail is None:
-                        vdetail, _ = run_cf_json(["workers", "versions", "get", vid, "--worker", wname, "--include", "modules"])
+                        vdetail, _ = run_cf_json(["workers", "versions", "get", vid, "--worker", wname_raw, "--include", "modules"])
                     if vdetail is not None:
                         safe_write_json(wdir / "latest-version.json", vdetail)
                         mdir = wdir / "modules"
@@ -352,24 +401,28 @@ if sync_cf:
                             mname = mod.get("name")
                             b64 = mod.get("content_base64")
                             if mname and b64 is not None:
-                                outp = (mdir / mname.lstrip("/")).resolve()
-                                if str(outp).startswith(str(mdir.resolve())):
+                                rel_parts = [p for p in mname.lstrip("/").split("/") if p]
+                                outp = safe_resolve_under(mdir, rel_parts)
+                                if outp is not None:
                                     outp.parent.mkdir(parents=True, exist_ok=True)
                                     outp.write_bytes(base64.b64decode(b64))
+                                else:
+                                    print(f"    [skip] unsafe worker module path rejected: {mname!r}", file=sys.stderr)
 
         # Pages (projects, domains, deployments)
         safe_write_json(cf_root / "pages/projects.json", pages_idx)
         for p in pages_idx:
-            pname = p.get("name")
+            pname_raw = p.get("name")
+            pname = safe_path_segment(pname_raw or "", "pages project")
             if not pname:
                 continue
             pdir = cf_root / "pages" / pname
             pdir.mkdir(parents=True, exist_ok=True)
             cf_summary["pages"].append(pname)
-            domains, _ = run_cf_json(["pages", "domains", "list", "--project-name", pname])
+            domains, _ = run_cf_json(["pages", "domains", "list", "--project-name", pname_raw])
             if domains is not None:
                 safe_write_json(pdir / "domains.json", domains)
-            deployments, _ = run_cf_json(["pages", "deployments", "list", "--project-name", pname])
+            deployments, _ = run_cf_json(["pages", "deployments", "list", "--project-name", pname_raw])
             if deployments is not None:
                 safe_write_json(pdir / "deployments.json", deployments)
 
@@ -383,12 +436,15 @@ if sync_cf:
             safe_write_json(cf_root / "tunnels/tunnels.json", tunnels)
             for t in (tunnels if isinstance(tunnels, list) else []):
                 if t.get("deleted_at") is None and t.get("id") and t.get("name"):
+                    tname = safe_path_segment(t["name"], "tunnel")
+                    if not tname:
+                        continue
                     tmeta, _ = run_cf_json(["tunnels", "get", t["id"]])
                     if tmeta is not None:
-                        safe_write_json(cf_root / "tunnels" / f"{t['name']}.json", tmeta)
+                        safe_write_json(cf_root / "tunnels" / f"{tname}.json", tmeta)
                     tcfg, _ = run_cf_json(["tunnels", "config", "get", t["id"]])
                     if tcfg is not None:
-                        safe_write_json(cf_root / "tunnels" / f"{t['name']}-config.json", tcfg)
+                        safe_write_json(cf_root / "tunnels" / f"{tname}-config.json", tcfg)
 
         for fname, cmd in [
             ("access-applications.json", ["zero-trust", "access", "applications", "list"]),
@@ -409,7 +465,9 @@ if sync_cf:
             safe_write_json(cf_root / "d1/databases.json", dbs)
             for db in dbs:
                 uuid = db["uuid"]
-                dname = db["name"]
+                dname = safe_path_segment(db.get("name", ""), "D1 database")
+                if not dname:
+                    continue
                 ddir = cf_root / "d1" / dname
                 tdir = ddir / "tables"
                 tdir.mkdir(parents=True, exist_ok=True)
@@ -463,7 +521,9 @@ if sync_cf:
                         if len(chunk) < page_size:
                             break
                         offset += page_size
-                    safe_write_json(tdir / f"{tname}.json", rows)
+                    safe_tname = safe_path_segment(tname, "D1 table")
+                    if safe_tname:
+                        safe_write_json(tdir / f"{safe_tname}.json", rows)
                     total_rows += len(rows)
                     if rows:
                         cols = list(rows[0].keys())
@@ -498,7 +558,10 @@ if sync_cf:
             safe_write_json(cf_root / "kv/namespaces.json", namespaces)
             for ns in namespaces:
                 nsid = ns["id"]
-                title = ns["title"]
+                title_raw = ns.get("title", "")
+                title = safe_path_segment(title_raw, "KV namespace")
+                if not title:
+                    continue
                 ndir = cf_root / "kv" / title
                 vdir = ndir / "values"
                 vdir.mkdir(parents=True, exist_ok=True)
@@ -533,14 +596,17 @@ if sync_cf:
                 safe_write_json(cf_root / "r2/buckets.json", bdata)
             buckets = bdata.get("buckets", []) if isinstance(bdata, dict) else (bdata or [])
             for b in buckets:
-                bname = b["name"]
+                bname_raw = b.get("name", "")
+                bname = safe_path_segment(bname_raw, "R2 bucket")
+                if not bname:
+                    continue
                 bdir = cf_root / "r2" / bname
                 odir = bdir / "objects"
                 odir.mkdir(parents=True, exist_ok=True)
                 all_objs = []
                 start_after = None
                 while True:
-                    lcmd = ["r2", "objects", "list", "--bucket-name", bname, "--per-page", "1000"]
+                    lcmd = ["r2", "objects", "list", "--bucket-name", bname_raw, "--per-page", "1000"]
                     if start_after is not None:
                         lcmd.extend(["--start-after", start_after])
                     page, _ = run_cf_json(lcmd)
@@ -557,14 +623,16 @@ if sync_cf:
                 def dl_one(obj):
                     key = obj["key"]
                     expected = obj.get("size")
-                    rel = Path(*[p for p in key.split("/") if p not in ("", ".", "..")])
-                    dest = (odir / rel).resolve()
-                    if not str(dest).startswith(str(odir.resolve())):
+                    if "\\" in key or "\x00" in key:
+                        return key, False, 0
+                    rel_parts = [p for p in key.split("/") if p]
+                    dest = safe_resolve_under(odir, rel_parts)
+                    if dest is None:
                         return key, False, 0
                     if dest.exists() and expected is not None and dest.stat().st_size == expected:
                         return key, True, expected
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    res = run_cf_raw(["r2", "objects", "get", key, "--bucket-name", bname], text=False)
+                    res = run_cf_raw(["r2", "objects", "get", key, "--bucket-name", bname_raw], text=False)
                     if res.returncode != 0:
                         return key, False, 0
                     dest.write_bytes(res.stdout)
