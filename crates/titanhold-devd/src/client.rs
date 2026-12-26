@@ -18,6 +18,9 @@ use crate::AGENT_VERSION;
 
 type HmacSha256 = Hmac<Sha256>;
 
+const MAX_JSON_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+
 /// Errors returned while communicating with live TitanHold-Intel (`ops.titanhold.ca`).
 #[derive(Debug, Error)]
 pub enum ClientError {
@@ -155,17 +158,21 @@ impl IntelClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| ClientError::DecodeResponse(e.to_string()))?;
+        let text_bytes = read_body_limited(resp, MAX_JSON_RESPONSE_BYTES).await?;
+        let text = String::from_utf8(text_bytes).map_err(|e| {
+            ClientError::DecodeResponse(format!("non-UTF-8 response from /mcp: {e}"))
+        })?;
         if text.trim().is_empty() {
             return Ok(None);
         }
 
         let json_str = if content_type.contains("text/event-stream") {
-            extract_last_sse_data(&text).ok_or_else(|| {
-                ClientError::DecodeResponse("SSE stream contained no data event".to_string())
+            let expected_id = rpc_msg.as_object().and_then(|o| o.get("id"));
+            let is_batch = rpc_msg.is_array();
+            extract_matching_sse_data(&text, expected_id, is_batch).ok_or_else(|| {
+                ClientError::DecodeResponse(
+                    "SSE stream contained no matching JSON-RPC data event".to_string(),
+                )
             })?
         } else {
             text
@@ -194,10 +201,9 @@ impl IntelClient {
             .await
             .map_err(ClientError::Transport)?;
 
-        check_redirect_or_error(resp)
-            .await?
-            .json::<TResp>()
-            .await
+        let resp = check_redirect_or_error(resp).await?;
+        let bytes = read_body_limited(resp, MAX_JSON_RESPONSE_BYTES).await?;
+        serde_json::from_slice::<TResp>(&bytes)
             .map_err(|e| ClientError::DecodeResponse(e.to_string()))
     }
 
@@ -229,7 +235,38 @@ impl IntelClient {
     }
 }
 
-fn extract_last_sse_data(sse_body: &str) -> Option<String> {
+async fn read_body_limited(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ClientError> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(ClientError::DecodeResponse(format!(
+                "response body length {len} exceeds maximum limit of {max_bytes} bytes"
+            )));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| ClientError::DecodeResponse(e.to_string()))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ClientError::DecodeResponse(format!(
+                "response body exceeded maximum limit of {max_bytes} bytes"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+fn extract_matching_sse_data(
+    sse_body: &str,
+    expected_id: Option<&serde_json::Value>,
+    expect_batch: bool,
+) -> Option<String> {
     let mut events = Vec::new();
     let mut current_lines = Vec::new();
 
@@ -250,11 +287,48 @@ fn extract_last_sse_data(sse_body: &str) -> Option<String> {
         events.push(current_lines.join("\n"));
     }
 
-    events.into_iter().rev().find(|e| !e.trim().is_empty())
+    let non_empty: Vec<String> = events
+        .into_iter()
+        .filter(|e| {
+            let t = e.trim();
+            !t.is_empty() && t != "[DONE]"
+        })
+        .collect();
+
+    if let Some(req_id) = expected_id {
+        for ev in &non_empty {
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(ev)
+            {
+                let has_payload = map.contains_key("result") || map.contains_key("error");
+                if has_payload && map.get("id") == Some(req_id) {
+                    return Some(ev.clone());
+                }
+            }
+        }
+    }
+
+    if expect_batch {
+        for ev in non_empty.iter().rev() {
+            if let Ok(serde_json::Value::Array(_)) = serde_json::from_str::<serde_json::Value>(ev) {
+                return Some(ev.clone());
+            }
+        }
+    }
+
+    for ev in non_empty.iter().rev() {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(ev) {
+            if map.contains_key("result") || map.contains_key("error") {
+                return Some(ev.clone());
+            }
+        }
+    }
+
+    non_empty.into_iter().next_back()
 }
 
 async fn check_redirect_or_error(
-    resp: reqwest::Response,
+    mut resp: reqwest::Response,
 ) -> Result<reqwest::Response, ClientError> {
     let status = resp.status();
     if status.is_redirection() {
@@ -270,7 +344,19 @@ async fn check_redirect_or_error(
         });
     }
     if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
+        let mut buf = Vec::new();
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            let remaining = MAX_ERROR_BODY_BYTES.saturating_sub(buf.len());
+            if remaining == 0 {
+                break;
+            }
+            let take = chunk.len().min(remaining);
+            buf.extend_from_slice(&chunk[..take]);
+            if take < chunk.len() {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&buf);
         let snippet: String = text.chars().take(512).collect();
         return Err(ClientError::HttpStatus {
             status: status.as_u16(),
@@ -292,4 +378,28 @@ pub fn compute_hmac_sha256_header(key: &[u8], body: &[u8]) -> String {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts keys of any size");
     mac.update(body);
     format!("hmac-sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extract_matching_sse_data_ignores_trailing_notifications_and_done() {
+        let sse = concat!(
+            "event: message\n",
+            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":50}}\n\n",
+            "event: message\n",
+            "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\n",
+            "event: message\n",
+            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"data\":\"done\"}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let id = json!(7);
+        let matched = extract_matching_sse_data(sse, Some(&id), false).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&matched).unwrap();
+        assert_eq!(parsed["id"], 7);
+        assert!(parsed.get("result").is_some());
+    }
 }

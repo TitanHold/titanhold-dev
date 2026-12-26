@@ -213,11 +213,21 @@ LOG_FILE="${STATE_DIR}/${RUN_TS}-${SAFE_TASK_ID}.log"
 
 AGY_ARGS=(--input-format stream-json --output-format stream-json --mode "${AGY_MODE}" --print-timeout "${PRINT_TIMEOUT}")
 REPO_DIR=""
-if [[ -n "${TASK_REPO}" && -d "${GITHUB_DIR}/${TASK_REPO}" ]]; then
-  REPO_DIR="${GITHUB_DIR}/${TASK_REPO}"
-  AGY_ARGS+=(--add-dir "${REPO_DIR}")
-elif [[ -d "${GITHUB_DIR}" ]]; then
-  AGY_ARGS+=(--add-dir "${GITHUB_DIR}")
+GITHUB_REAL="$(realpath -m "${GITHUB_DIR}")"
+if [[ -n "${TASK_REPO}" ]]; then
+  if [[ ! "${TASK_REPO}" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$ ]] \
+    || [[ "${TASK_REPO}" == "." || "${TASK_REPO}" == ".." || "${TASK_REPO}" == "./"* || "${TASK_REPO}" == "../"* || "${TASK_REPO}" == *"/." || "${TASK_REPO}" == *"/.." || "${TASK_REPO}" == *".."* ]]; then
+    echo "warn: ignoring unsafe TASK_REPO value from task payload" >&2
+  else
+    CANDIDATE_REAL="$(realpath -m "${GITHUB_REAL}/${TASK_REPO}")"
+    if [[ "${CANDIDATE_REAL}" == "${GITHUB_REAL}/"* && -d "${CANDIDATE_REAL}" ]]; then
+      REPO_DIR="${CANDIDATE_REAL}"
+      AGY_ARGS+=(--add-dir "${REPO_DIR}")
+    fi
+  fi
+fi
+if [[ -z "${REPO_DIR}" && -d "${GITHUB_REAL}" ]]; then
+  AGY_ARGS+=(--add-dir "${GITHUB_REAL}")
 fi
 
 PROMPT_TEXT="$(cat <<EOF
@@ -248,6 +258,31 @@ if [[ "${USE_TARTARUS}" == "true" ]] && command -v tartarus >/dev/null 2>&1; the
   elif [[ "${PRINT_TIMEOUT}" =~ ^([0-9]+)m$ ]]; then
     WRAP_TTL_SECS=$(( BASH_REMATCH[1] * 60 + 60 ))
   fi
+  WRITE_ROOT="${REPO_DIR:-${GITHUB_REAL}}"
+  TASK_POLICY_FILE="${TARTARUS_DIR}/${SAFE_TASK_ID}-policy.json"
+  jq -n \
+    --arg write_root "${WRITE_ROOT}" \
+    --arg cfg_dir "${HOME}/.config/titanhold" \
+    --arg state_dir "${HOME}/.local/state/titanhold-dev" \
+    --arg ssh_dir "${HOME}/.ssh" \
+    --argjson ttl "${WRAP_TTL_SECS}" \
+    '{
+      allowedNamespaces: ["agy.core", "mcp.local", "mcp.titanhold"],
+      deniedTools: [],
+      extraAllowedCoreTools: [],
+      extraMutatingTools: [],
+      allowedWriteRoots: [$write_root],
+      deniedPaths: [$cfg_dir, $state_dir, $ssh_dir, "/etc/titanhold-dev"],
+      protectSelfHooks: true,
+      maxTokens: 2000000,
+      maxMicroUsd: 25000000,
+      maxMutations: 500,
+      maxSpawnDepth: 2,
+      ttlSecs: $ttl
+    }' > "${TASK_POLICY_FILE}"
+  chmod 0600 "${TASK_POLICY_FILE}"
+  export TARTARUS_POLICY_FILE="${TASK_POLICY_FILE}"
+
   TARTARUS_CMD=(
     tartarus wrap-acp
     --ttl-secs "${WRAP_TTL_SECS}"

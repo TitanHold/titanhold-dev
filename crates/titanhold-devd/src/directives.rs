@@ -94,6 +94,13 @@ pub async fn execute_directive(
                     "dry-run: would restart antigravity-cli-daemon.service".to_string(),
                     details,
                 )
+            } else if let Err(err) = crate::config::validate_agy_user(&cfg.agy_user) {
+                details.insert("error".to_string(), err.to_string());
+                (
+                    false,
+                    "invalid agy_user configuration; refusing to invoke systemctl".to_string(),
+                    details,
+                )
             } else {
                 let machine = format!("--machine={}@.host", cfg.agy_user);
                 let mut cmd = Command::new("systemctl");

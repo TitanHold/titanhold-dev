@@ -13,11 +13,14 @@ users:
   - name: titanhold
     gecos: TitanHold-Dev Operator
     shell: /bin/bash
-    groups: [sudo]
-    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
     lock_passwd: true
     ssh_authorized_keys:
       - __SSH_AUTHORIZED_KEY__
+    sudo:
+      - "ALL=(root) NOPASSWD: /usr/bin/systemctl start titanhold-devd.service, /usr/bin/systemctl stop titanhold-devd.service, /usr/bin/systemctl restart titanhold-devd.service, /usr/bin/systemctl status titanhold-devd.service"
+      - "ALL=(root) NOPASSWD: /usr/bin/systemctl start titanhold-cloudflared.service, /usr/bin/systemctl stop titanhold-cloudflared.service, /usr/bin/systemctl restart titanhold-cloudflared.service, /usr/bin/systemctl status titanhold-cloudflared.service"
+      - "ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now titanhold-task-worker.timer, /usr/bin/systemctl disable --now titanhold-task-worker.timer, /usr/bin/systemctl status titanhold-task-worker.timer, /usr/bin/systemctl status titanhold-task-worker.service"
+      - "ALL=(root) NOPASSWD: /usr/bin/journalctl -u titanhold-devd.service --no-pager, /usr/bin/journalctl -u titanhold-cloudflared.service --no-pager, /usr/bin/journalctl -u titanhold-task-worker.service --no-pager"
 
 ssh_pwauth: false
 disable_root: true

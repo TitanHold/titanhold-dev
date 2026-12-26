@@ -20,6 +20,38 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
+if [[ ! "${TITANHOLD_USER}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+  echo "error: invalid TITANHOLD_USER '${TITANHOLD_USER}'; expected ^[a-z_][a-z0-9_-]{0,31}$" >&2
+  exit 1
+fi
+
+# Optional pinned versions / SHA-256 digests for remote installers & global packages.
+CF_CLI_VERSION="${CF_CLI_VERSION:-}"
+GOOGLE_ANTIGRAVITY_VERSION="${GOOGLE_ANTIGRAVITY_VERSION:-}"
+GOOGLE_ANTIGRAVITY_REQUIREMENTS="${GOOGLE_ANTIGRAVITY_REQUIREMENTS:-}"
+RUSTUP_INIT_SHA256="${RUSTUP_INIT_SHA256:-}"
+AGY_INSTALL_SHA256="${AGY_INSTALL_SHA256:-}"
+
+verify_sha256_if_set() {
+  local file_path="$1"
+  local expected="$2"
+  local label="$3"
+  if [[ -n "${expected}" ]]; then
+    if [[ ! "${expected}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+      echo "error: invalid SHA-256 digest format for ${label}" >&2
+      exit 1
+    fi
+    local actual
+    actual="$(sha256sum "${file_path}" | awk '{print $1}')"
+    if [[ "${actual,,}" != "${expected,,}" ]]; then
+      echo "error: SHA-256 mismatch for ${label}: expected ${expected}, got ${actual}" >&2
+      exit 1
+    fi
+  else
+    echo "warn: ${label} SHA-256 pin not set; verified TLS only (set *_SHA256 to enforce strict digest pinning)" >&2
+  fi
+}
+
 ARCH="$(uname -m)"
 case "${ARCH}" in
   x86_64)  DEB_ARCH="amd64" ;;
@@ -69,7 +101,7 @@ fi
 
 echo "[2/9] Ensuring ${TITANHOLD_USER} user and TitanHold-Dev directories exist..."
 if ! id "${TITANHOLD_USER}" >/dev/null 2>&1; then
-  useradd --create-home --shell /bin/bash --groups sudo "${TITANHOLD_USER}"
+  useradd --create-home --shell /bin/bash "${TITANHOLD_USER}"
 fi
 
 install -d -m 0750 -o root -g "${TITANHOLD_USER}" /etc/titanhold-dev
@@ -120,7 +152,7 @@ ufw --force enable
 echo "[4/9] Installing GitHub CLI (gh)..."
 if ! command -v gh >/dev/null 2>&1; then
   install -d -m 0755 /etc/apt/keyrings
-  curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+  curl --proto "=https" --tlsv1.2 -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
   chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
   echo "deb [arch=${DEB_ARCH} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
@@ -132,7 +164,7 @@ fi
 echo "[5/9] Installing Node.js 22 LTS and Cloudflare cf CLI..."
 if ! command -v node >/dev/null 2>&1 || ! node --version | grep -qE '^v22\.'; then
   install -d -m 0755 /etc/apt/keyrings
-  curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+  curl --proto "=https" --tlsv1.2 -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
     | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
   echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
     > /etc/apt/sources.list.d/nodesource.list
@@ -140,29 +172,56 @@ if ! command -v node >/dev/null 2>&1 || ! node --version | grep -qE '^v22\.'; th
   apt-get install -y --no-install-recommends nodejs
 fi
 if ! command -v cf >/dev/null 2>&1; then
-  npm install --global cf
+  if [[ -n "${CF_CLI_VERSION}" ]]; then
+    if [[ ! "${CF_CLI_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]]; then
+      echo "error: invalid CF_CLI_VERSION '${CF_CLI_VERSION}'" >&2
+      exit 1
+    fi
+    npm install --global --ignore-scripts "cf@${CF_CLI_VERSION}"
+  else
+    npm install --global --ignore-scripts cf
+  fi
 fi
 
 echo "[6/9] Creating Python venv and installing google-antigravity SDK..."
 if [[ ! -x "${TITANHOLD_VENV_DIR}/bin/python" ]]; then
   python3 -m venv "${TITANHOLD_VENV_DIR}"
 fi
-"${TITANHOLD_VENV_DIR}/bin/pip" install --upgrade pip
-"${TITANHOLD_VENV_DIR}/bin/pip" install --upgrade google-antigravity
+if [[ -n "${GOOGLE_ANTIGRAVITY_REQUIREMENTS}" ]]; then
+  if [[ ! -f "${GOOGLE_ANTIGRAVITY_REQUIREMENTS}" ]]; then
+    echo "error: GOOGLE_ANTIGRAVITY_REQUIREMENTS file not found: ${GOOGLE_ANTIGRAVITY_REQUIREMENTS}" >&2
+    exit 1
+  fi
+  "${TITANHOLD_VENV_DIR}/bin/pip" install --no-cache-dir --require-hashes -r "${GOOGLE_ANTIGRAVITY_REQUIREMENTS}"
+elif [[ -n "${GOOGLE_ANTIGRAVITY_VERSION}" ]]; then
+  if [[ ! "${GOOGLE_ANTIGRAVITY_VERSION}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([a-zA-Z0-9.+_-]*)?$ ]]; then
+    echo "error: invalid GOOGLE_ANTIGRAVITY_VERSION '${GOOGLE_ANTIGRAVITY_VERSION}'" >&2
+    exit 1
+  fi
+  "${TITANHOLD_VENV_DIR}/bin/pip" install --no-cache-dir "google-antigravity==${GOOGLE_ANTIGRAVITY_VERSION}"
+else
+  "${TITANHOLD_VENV_DIR}/bin/pip" install --no-cache-dir google-antigravity
+fi
 
 echo "[7/9] Installing Rust stable toolchain, git defaults, and Antigravity CLI (agy) for ${TITANHOLD_USER}..."
+BOOTSTRAP_TMP="$(mktemp -d)"
+chmod 0755 "${BOOTSTRAP_TMP}"
+trap 'rm -rf "${BOOTSTRAP_TMP}"' EXIT
+
+if ! su - "${TITANHOLD_USER}" -c 'command -v rustup >/dev/null 2>&1'; then
+  RUSTUP_SCRIPT="${BOOTSTRAP_TMP}/rustup-init.sh"
+  curl --proto "=https" --tlsv1.2 -fsSL https://sh.rustup.rs -o "${RUSTUP_SCRIPT}"
+  verify_sha256_if_set "${RUSTUP_SCRIPT}" "${RUSTUP_INIT_SHA256}" "rustup-init.sh"
+  chmod 0644 "${RUSTUP_SCRIPT}"
+  su - "${TITANHOLD_USER}" -c "sh '${RUSTUP_SCRIPT}' -y --default-toolchain stable --component clippy,rustfmt"
+fi
+
 su - "${TITANHOLD_USER}" -c '
   set -euo pipefail
   git config --global init.defaultBranch main
   git config --global pull.rebase true
   git config --global core.autocrlf input
   git config --global fetch.prune true
-  if ! command -v rustup >/dev/null 2>&1; then
-    curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --component clippy,rustfmt
-  fi
-  if ! command -v agy >/dev/null 2>&1 && [[ ! -x "${HOME}/.local/bin/agy" ]]; then
-    curl -fsSL https://antigravity.google/cli/install.sh | bash
-  fi
   if ! grep -q "\.local/bin" "${HOME}/.bashrc" 2>/dev/null; then
     printf "\nexport PATH=\"\$HOME/.local/bin:\$PATH\"\n" >> "${HOME}/.bashrc"
   fi
@@ -170,6 +229,27 @@ su - "${TITANHOLD_USER}" -c '
     printf "\nexport PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:\$PATH\"\n" >> "${HOME}/.profile"
   fi
 '
+
+# Install agy into root-owned /usr/local/bin/agy (0755 root:root) so the AppArmor
+# userns exception never attaches to a user-writable path under ~/.local/bin.
+TITANHOLD_HOME="$(getent passwd "${TITANHOLD_USER}" | cut -d: -f6)"
+if [[ ! -x /usr/local/bin/agy ]]; then
+  AGY_SCRIPT="${BOOTSTRAP_TMP}/agy-install.sh"
+  curl --proto "=https" --tlsv1.2 -fsSL https://antigravity.google/cli/install.sh -o "${AGY_SCRIPT}"
+  verify_sha256_if_set "${AGY_SCRIPT}" "${AGY_INSTALL_SHA256}" "agy-install.sh"
+  AGY_STAGE_HOME="${BOOTSTRAP_TMP}/agy-home"
+  mkdir -p "${AGY_STAGE_HOME}"
+  HOME="${AGY_STAGE_HOME}" bash "${AGY_SCRIPT}"
+  if [[ -x "${AGY_STAGE_HOME}/.local/bin/agy" ]]; then
+    install -m 0755 -o root -g root "${AGY_STAGE_HOME}/.local/bin/agy" /usr/local/bin/agy
+  elif [[ -n "${TITANHOLD_HOME}" && -x "${TITANHOLD_HOME}/.local/bin/agy" ]]; then
+    install -m 0755 -o root -g root "${TITANHOLD_HOME}/.local/bin/agy" /usr/local/bin/agy
+  else
+    echo "error: agy installer completed but binary was not found at expected location" >&2
+    exit 1
+  fi
+fi
+
 cat > /etc/profile.d/titanhold-dev-path.sh <<'EOF'
 # Managed by TitanHold-Dev bootstrap-ubuntu2404.sh
 if [ -d "$HOME/.local/bin" ]; then
@@ -188,19 +268,19 @@ export PATH
 EOF
 chmod 0644 /etc/profile.d/titanhold-dev-path.sh
 
-# Grant unprivileged user namespaces exclusively to agy so 'auto' mode sandboxing
-# works on Ubuntu 24.04 while keeping kernel.apparmor_restrict_unprivileged_userns=1.
-TITANHOLD_HOME="$(getent passwd "${TITANHOLD_USER}" | cut -d: -f6)"
-if [[ -d /etc/apparmor.d && -n "${TITANHOLD_HOME}" ]]; then
-  cat > /etc/apparmor.d/titanhold-agy <<EOF
+# Grant unprivileged user namespaces exclusively to root-owned /usr/local/bin/agy so
+# 'auto' mode sandboxing works on Ubuntu 24.04 while keeping
+# kernel.apparmor_restrict_unprivileged_userns=1.
+if [[ -d /etc/apparmor.d && -x /usr/local/bin/agy ]]; then
+  cat > /etc/apparmor.d/titanhold-agy <<'EOF'
 # Managed by TitanHold-Dev bootstrap-ubuntu2404.sh
-# Allows unprivileged user namespaces exclusively for agy 'auto' mode sandboxing
+# Allows unprivileged user namespaces exclusively for root-owned /usr/local/bin/agy
 # while keeping kernel.apparmor_restrict_unprivileged_userns = 1 globally.
 
 abi <abi/4.0>,
 include <tunables/global>
 
-profile titanhold-agy ${TITANHOLD_HOME}/.local/bin/agy flags=(unconfined) {
+profile titanhold-agy /usr/local/bin/agy flags=(unconfined) {
   userns,
 
   # Site-specific additions and overrides. See local/README for details.
@@ -217,7 +297,7 @@ fi
 echo "[8/9] Installing cloudflared (default unconfigured service disabled)..."
 if ! command -v cloudflared >/dev/null 2>&1; then
   install -d -m 0755 /usr/share/keyrings
-  curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
+  curl --proto "=https" --tlsv1.2 -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
     | tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
   echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main" \
     > /etc/apt/sources.list.d/cloudflared.list

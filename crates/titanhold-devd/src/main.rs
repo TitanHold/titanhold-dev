@@ -526,8 +526,16 @@ async fn run_loop(
 }
 
 async fn flush_spool(creds: &HarnessCredentials, client: &IntelClient, spool: &DiskSpool) {
-    let Ok(items) = spool.peek_oldest(16) else {
-        return;
+    let items = match spool.peek_oldest(16) {
+        Ok(items) => items,
+        Err(err) => {
+            log_json(
+                "warn",
+                "spool_peek_failed",
+                serde_json::json!({ "error": err.to_string() }),
+            );
+            return;
+        }
     };
     for (path, env) in items {
         let result = match env {
@@ -562,6 +570,23 @@ async fn flush_spool(creds: &HarnessCredentials, client: &IntelClient, spool: &D
                 let _ = spool.remove(&path);
             }
             Err(err) => {
+                let permanent_rejection = matches!(
+                    err,
+                    titanhold_devd::client::ClientError::HttpStatus { status, .. }
+                        if (400..500).contains(&status) && status != 408 && status != 429
+                );
+                if permanent_rejection {
+                    let _ = spool.quarantine(&path, "rejected");
+                    log_json(
+                        "warn",
+                        "spool_entry_deadlettered",
+                        serde_json::json!({
+                            "path": path.display().to_string(),
+                            "error": err.to_string(),
+                        }),
+                    );
+                    continue;
+                }
                 log_json(
                     "warn",
                     "spool_flush_paused",
@@ -577,10 +602,21 @@ async fn shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        let mut sigterm = signal(SignalKind::terminate()).expect("install SIGTERM handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = sigterm.recv() => {}
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            Err(err) => {
+                log_json(
+                    "warn",
+                    "sigterm_handler_unavailable",
+                    serde_json::json!({ "error": err.to_string() }),
+                );
+                let _ = tokio::signal::ctrl_c().await;
+            }
         }
     }
     #[cfg(not(unix))]

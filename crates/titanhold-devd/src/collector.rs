@@ -132,7 +132,10 @@ pub fn parse_cloudflared_ha_connections(prometheus_body: &str) -> Option<u32> {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("cloudflared_tunnel_ha_connections") {
-            let value_str = if let Some(after_labels) = rest.split('}').nth(1) {
+            let value_str = if rest.starts_with('{') {
+                let Some(after_labels) = rest.split_once('}').map(|(_, after)| after) else {
+                    continue;
+                };
                 after_labels.trim()
             } else if rest.starts_with(char::is_whitespace) {
                 rest.trim()
@@ -219,8 +222,8 @@ pub async fn collect_snapshot(cfg: &NodeConfig, seq: u64, spool_depth: usize) ->
     let agy_fallback = find_agy_user_binary(&cfg.agy_user);
     let mut agy_version_raw = run_command_stdout("agy", &["--version"]).await;
     if agy_version_raw.is_none() {
-        if let Some(fb) = agy_fallback.as_deref().and_then(Path::to_str) {
-            agy_version_raw = run_command_stdout(fb, &["--version"]).await;
+        if let Some(fb) = agy_fallback.as_deref() {
+            agy_version_raw = run_user_binary_stdout(&cfg.agy_user, fb, &["--version"]).await;
         }
     }
     let agy_version = agy_version_raw
@@ -371,8 +374,8 @@ pub async fn run_doctor(cfg: Option<&NodeConfig>) -> DoctorReport {
     ] {
         let mut out = run_command_stdout(program, &args).await;
         if out.is_none() {
-            if let Some(fb) = fallback.and_then(Path::to_str) {
-                out = run_command_stdout(fb, &args).await;
+            if let Some(fb) = fallback {
+                out = run_user_binary_stdout(agy_user, fb, &args).await;
             }
         }
         checks.push(DoctorCheck {
@@ -533,6 +536,9 @@ async fn probe_systemd_unit(unit: &str, user_scope: bool, user: Option<&str>) ->
     if user_scope {
         cmd.arg("--user");
         if let Some(u) = user {
+            if crate::config::validate_agy_user(u).is_err() {
+                return ServiceHealth::Unknown;
+            }
             cmd.arg(format!("--machine={u}@.host"));
         }
     }
@@ -568,20 +574,34 @@ async fn probe_cloudflared_metrics(metrics_url: &str) -> (bool, Option<u32>) {
         return (false, None);
     };
 
-    let Ok(resp) = client.get(metrics_url).send().await else {
-        return (false, None);
+    let mut resp = match client.get(metrics_url).send().await {
+        Ok(r) => r,
+        Err(_) => return (false, None),
     };
     if !resp.status().is_success() {
         return (false, None);
     }
 
-    match resp.text().await {
-        Ok(body) => (true, parse_cloudflared_ha_connections(&body)),
-        Err(_) => (false, None),
+    const MAX_METRICS_BYTES: usize = 1024 * 1024;
+    if resp
+        .content_length()
+        .is_some_and(|len| len as usize > MAX_METRICS_BYTES)
+    {
+        return (false, None);
     }
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if buf.len().saturating_add(chunk.len()) > MAX_METRICS_BYTES {
+            return (false, None);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8_lossy(&buf);
+    (true, parse_cloudflared_ha_connections(&body))
 }
 
 fn find_user_binary(agy_user: &str, rel_path: &str) -> Option<PathBuf> {
+    crate::config::validate_agy_user(agy_user).ok()?;
     let mut candidates = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
         candidates.push(PathBuf::from(home).join(rel_path));
@@ -591,10 +611,53 @@ fn find_user_binary(agy_user: &str, rel_path: &str) -> Option<PathBuf> {
 }
 
 fn find_agy_user_binary(agy_user: &str) -> Option<PathBuf> {
+    let system_bin = PathBuf::from("/usr/local/bin/agy");
+    if system_bin.is_file() {
+        return Some(system_bin);
+    }
     find_user_binary(agy_user, ".local/bin/agy")
 }
 
+fn is_running_as_root() -> bool {
+    #[cfg(unix)]
+    {
+        if let Ok(status) = fs::read_to_string("/proc/self/status") {
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("Uid:") {
+                    return rest.split_whitespace().next() == Some("0");
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Executes a binary safely without running user-writable home binaries as `root`.
+///
+/// When running as root on Unix and `bin` resides outside root-owned system locations
+/// (such as `/home/<agy_user>/...`), drops privileges via `runuser -u <agy_user> --`.
+async fn run_user_binary_stdout(agy_user: &str, bin: &Path, args: &[&str]) -> Option<String> {
+    let bin_str = bin.to_str()?;
+    let is_system_path = bin.starts_with("/usr/") || bin.starts_with("/bin/");
+    if !is_system_path && is_running_as_root() {
+        crate::config::validate_agy_user(agy_user).ok()?;
+        let mut cmd = Command::new("runuser");
+        cmd.args(["-u", agy_user, "--", bin_str]);
+        cmd.args(args);
+        let output = tokio::time::timeout(PROBE_TIMEOUT, cmd.output())
+            .await
+            .ok()?
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        return Some(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    run_command_stdout(bin_str, args).await
+}
+
 fn read_agy_instance_name(agy_user: &str) -> Option<String> {
+    crate::config::validate_agy_user(agy_user).ok()?;
     let config_path = PathBuf::from(format!("/home/{agy_user}/.gemini/config/config.json"));
     let raw = fs::read_to_string(config_path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -691,6 +754,16 @@ mod tests {
 
         let labeled = "cloudflared_tunnel_ha_connections{region=\"yyz\"} 2\n";
         assert_eq!(parse_cloudflared_ha_connections(labeled), Some(2));
+
+        let prefix_collision =
+            "cloudflared_tunnel_ha_connections_failed{reason=\"x\"} 99\ncloudflared_tunnel_ha_connections 3\n";
+        assert_eq!(parse_cloudflared_ha_connections(prefix_collision), Some(3));
+        assert_eq!(
+            parse_cloudflared_ha_connections(
+                "cloudflared_tunnel_ha_connections_failed{reason=\"x\"} 99\n"
+            ),
+            None
+        );
 
         assert_eq!(parse_efi_secure_boot_var(&[6, 0, 0, 0, 1]), Some(true));
         assert_eq!(parse_efi_secure_boot_var(&[6, 0, 0, 0, 0]), Some(false));

@@ -4,11 +4,16 @@
   "extraAllowedCoreTools": [],
   "extraMutatingTools": [],
   "allowedWriteRoots": [],
-  "deniedPaths": [],
+  "deniedPaths": [
+    "~/.config/titanhold",
+    "~/.local/state/titanhold-dev",
+    "~/.ssh",
+    "/etc/titanhold-dev"
+  ],
   "protectSelfHooks": true,
-  "maxTokens": 50000000,
-  "maxMicroUsd": 500000000,
-  "maxMutations": 10000,
+  "maxTokens": 10000000,
+  "maxMicroUsd": 50000000,
+  "maxMutations": 2000,
   "maxSpawnDepth": 2,
-  "ttlSecs": 31536000
+  "ttlSecs": 86400
 }

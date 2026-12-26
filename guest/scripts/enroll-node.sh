@@ -74,8 +74,30 @@ if [[ ! "${NODE_ID}" =~ ^[a-z0-9][a-z0-9._-]{0,61}[a-z0-9]$ ]] || [[ "${NODE_ID}
   exit 1
 fi
 
-if [[ ! "${INTEL_URL}" =~ ^https:// ]]; then
-  echo "error: --intel-url must begin with https://" >&2
+if [[ ! "${ENVIRONMENT}" =~ ^[a-z0-9_-]{1,32}$ ]]; then
+  echo "error: invalid --environment '${ENVIRONMENT}'; expected ^[a-z0-9_-]{1,32}$" >&2
+  exit 1
+fi
+
+if [[ ! "${AGY_USER}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+  echo "error: invalid --agy-user '${AGY_USER}'; expected ^[a-z_][a-z0-9_-]{0,31}$" >&2
+  exit 1
+fi
+
+if ! id "${AGY_USER}" >/dev/null 2>&1; then
+  echo "error: --agy-user '${AGY_USER}' does not exist" >&2
+  exit 1
+fi
+
+if [[ ! "${INTEL_URL}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/.*)?$ ]] \
+  || [[ "${INTEL_URL}" =~ [[:space:][:cntrl:]] ]] \
+  || [[ "${INTEL_URL}" == *'"'* || "${INTEL_URL}" == *"'"* || "${INTEL_URL}" == *'\'* ]]; then
+  echo "error: --intel-url must be a valid https:// URL without whitespace, quotes, backslashes, or embedded credentials" >&2
+  exit 1
+fi
+
+if [[ "${GIT_NAME}" == *$'\n'* || "${GIT_NAME}" == *$'\r'* || "${GIT_EMAIL}" == *$'\n'* || "${GIT_EMAIL}" == *$'\r'* ]]; then
+  echo "error: --git-name and --git-email must not contain newline characters" >&2
   exit 1
 fi
 
@@ -123,34 +145,71 @@ install -d -m 0700 -o "${AGY_USER}" -g "${AGY_USER}" "${AGY_HOME}/.config" "${TI
 install -d -m 0700 -o "${AGY_USER}" -g "${AGY_USER}" "${AGY_HOME}/.gemini" "${AGY_CFG_DIR}"
 
 echo "[1/6] Writing non-secret /etc/titanhold-dev/node.toml (0640)..."
+TMP_CFG=""
+TMP_SEC=""
+TMP_ACC=""
+TMP_CF=""
+TMP_JSON=""
+TMP_MCP=""
+cleanup_tmp_files() {
+  local f
+  for f in "${TMP_CFG}" "${TMP_SEC}" "${TMP_ACC}" "${TMP_CF}" "${TMP_JSON}" "${TMP_MCP}"; do
+    if [[ -n "${f}" && -f "${f}" ]]; then
+      rm -f "${f}"
+    fi
+  done
+}
+trap cleanup_tmp_files EXIT
+
 TMP_CFG="$(mktemp /etc/titanhold-dev/.node.toml.XXXXXX)"
-cat > "${TMP_CFG}" <<EOF
-node_id = "${NODE_ID}"
-environment = "${ENVIRONMENT}"
-host_os = "${HOST_OS}"
-intel_base_url = "${INTEL_URL%/}"
-allow_insecure_loopback = false
-heartbeat_interval_secs = 60
-request_timeout_secs = 15
-spool_dir = "/var/lib/titanhold-dev/spool"
-max_spool_entries = 256
-workspace_path = "${AGY_HOME}"
-cloudflared_metrics_url = "http://127.0.0.1:20241/metrics"
-ssh_ca_path = "/etc/ssh/cloudflare_ssh_ca.pub"
-agy_user = "${AGY_USER}"
-agy_sdk_python = "/opt/titanhold-dev/venv/bin/python"
-directives_enabled = true
-harness_type = "agy"
-model_family = "google"
-capabilities = ["cloudflare", "docs", "git", "linux", "node", "ops", "python", "research", "rust", "typescript"]
-access_token_json_path = "${ACCESS_JSON}"
-harness_key_path = "${HARNESS_KEY_JSON}"
-watchdog_enabled = false
-watchdog_ttl_secs = 3600
-EOF
+ENROLL_NODE_ID="${NODE_ID}" \
+ENROLL_ENVIRONMENT="${ENVIRONMENT}" \
+ENROLL_HOST_OS="${HOST_OS}" \
+ENROLL_INTEL_URL="${INTEL_URL%/}" \
+ENROLL_WORKSPACE_PATH="${AGY_HOME}" \
+ENROLL_AGY_USER="${AGY_USER}" \
+ENROLL_ACCESS_JSON="${ACCESS_JSON}" \
+ENROLL_HARNESS_KEY_JSON="${HARNESS_KEY_JSON}" \
+ENROLL_OUT_PATH="${TMP_CFG}" \
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+def toml_str(val: str) -> str:
+    # JSON basic string escaping is compatible with TOML basic strings for UTF-8 input.
+    return json.dumps(val, ensure_ascii=False)
+
+lines = [
+    f"node_id = {toml_str(os.environ['ENROLL_NODE_ID'])}",
+    f"environment = {toml_str(os.environ['ENROLL_ENVIRONMENT'])}",
+    f"host_os = {toml_str(os.environ['ENROLL_HOST_OS'])}",
+    f"intel_base_url = {toml_str(os.environ['ENROLL_INTEL_URL'])}",
+    "allow_insecure_loopback = false",
+    "heartbeat_interval_secs = 60",
+    "request_timeout_secs = 15",
+    'spool_dir = "/var/lib/titanhold-dev/spool"',
+    "max_spool_entries = 256",
+    f"workspace_path = {toml_str(os.environ['ENROLL_WORKSPACE_PATH'])}",
+    'cloudflared_metrics_url = "http://127.0.0.1:20241/metrics"',
+    'ssh_ca_path = "/etc/ssh/cloudflare_ssh_ca.pub"',
+    f"agy_user = {toml_str(os.environ['ENROLL_AGY_USER'])}",
+    'agy_sdk_python = "/opt/titanhold-dev/venv/bin/python"',
+    "directives_enabled = true",
+    'harness_type = "agy"',
+    'model_family = "google"',
+    'capabilities = ["cloudflare", "docs", "git", "linux", "node", "ops", "python", "research", "rust", "typescript"]',
+    f"access_token_json_path = {toml_str(os.environ['ENROLL_ACCESS_JSON'])}",
+    f"harness_key_path = {toml_str(os.environ['ENROLL_HARNESS_KEY_JSON'])}",
+    "watchdog_enabled = false",
+    "watchdog_ttl_secs = 3600",
+]
+Path(os.environ["ENROLL_OUT_PATH"]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
 chown root:"${AGY_USER}" "${TMP_CFG}"
 chmod 0640 "${TMP_CFG}"
 mv "${TMP_CFG}" /etc/titanhold-dev/node.toml
+TMP_CFG=""
 
 echo "[2/6] Writing secret /etc/titanhold-dev/secrets.env and 0600 access-token-mcp.json..."
 OLD_UMASK="$(umask)"
