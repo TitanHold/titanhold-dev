@@ -6,6 +6,7 @@ These rules apply to all work inside the `titanhold-dev` repository.
 
 - Every Rust crate in this workspace MUST declare `#![forbid(unsafe_code)]` in its crate root (`lib.rs` and `main.rs`). Use safe Rust and POSIX utilities (such as `df -Pk`) instead of `unsafe` FFI calls.
 - Keep `Cargo.lock` committed so builds stay reproducible and pinned.
+- This workspace intentionally pins Rust Edition `2021` and MSRV `1.80` (`Cargo.toml`) for broad Ubuntu 24.04 LTS / appliance toolchain compatibility.
 - All changes must pass `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
 
 ## Secrets & Credentials
