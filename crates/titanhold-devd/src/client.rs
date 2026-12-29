@@ -6,8 +6,8 @@ use reqwest::{Client, StatusCode};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use titanhold_intel_proto::{
-    validate_node_id, AgentHeartbeatRequest, AgentHeartbeatResponse, AgentPairRequest,
-    AgentPairResponse, ClaimNextTaskRequest, ClaimNextTaskResponse, ProtoError,
+    scrub_secret_tokens, validate_node_id, AgentHeartbeatRequest, AgentHeartbeatResponse,
+    AgentPairRequest, AgentPairResponse, ClaimNextTaskRequest, ClaimNextTaskResponse, ProtoError,
     ReportTaskProgressRequest, WatchdogAcquireRequest, WatchdogHeartbeatRequest,
     WatchdogLeaseResponse, WatchdogReleaseRequest, HEADER_CONTENT_SHA256, HEADER_PROTOCOL,
     HEADER_SIGNATURE, PROTOCOL_VERSION,
@@ -26,6 +26,8 @@ const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 pub enum ClientError {
     #[error(transparent)]
     InvalidNodeId(#[from] ProtoError),
+    #[error("invalid characters in secret header value for {0}")]
+    InvalidSecretHeader(&'static str),
     #[error("failed to build HTTP client: {0}")]
     Build(reqwest::Error),
     #[error("failed to serialize request body: {0}")]
@@ -55,6 +57,14 @@ impl IntelClient {
     /// Creates a new `IntelClient` from validated node configuration and runtime secrets.
     pub fn new(cfg: &NodeConfig, secrets: RuntimeSecrets) -> Result<Self, ClientError> {
         validate_node_id(&cfg.node_id)?;
+        HeaderValue::from_str(&secrets.cf_access_client_id)
+            .map_err(|_| ClientError::InvalidSecretHeader("CF-Access-Client-Id"))?;
+        HeaderValue::from_str(&secrets.cf_access_client_secret)
+            .map_err(|_| ClientError::InvalidSecretHeader("CF-Access-Client-Secret"))?;
+        if let Some(key) = secrets.hmac_key.as_deref() {
+            HeaderValue::from_str(key)
+                .map_err(|_| ClientError::InvalidSecretHeader("TITANHOLD_INTEL_HMAC_KEY"))?;
+        }
         let http = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(cfg.request_timeout_secs))
@@ -332,12 +342,12 @@ async fn check_redirect_or_error(
 ) -> Result<reqwest::Response, ClientError> {
     let status = resp.status();
     if status.is_redirection() {
-        let location = resp
+        let raw_location = resp
             .headers()
             .get(LOCATION)
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("<missing>")
-            .to_string();
+            .unwrap_or("<missing>");
+        let location = sanitize_redirect_location(raw_location);
         return Err(ClientError::UnexpectedRedirect {
             status: status.as_u16(),
             location,
@@ -357,13 +367,23 @@ async fn check_redirect_or_error(
             }
         }
         let text = String::from_utf8_lossy(&buf);
-        let snippet: String = text.chars().take(512).collect();
+        let scrubbed = scrub_secret_tokens(&text);
+        let snippet: String = scrubbed.chars().take(512).collect();
         return Err(ClientError::HttpStatus {
             status: status.as_u16(),
             body: snippet,
         });
     }
     Ok(resp)
+}
+
+fn sanitize_redirect_location(raw: &str) -> String {
+    let without_query = raw.split_once('?').map(|(head, _)| head).unwrap_or(raw);
+    let without_query_or_frag = without_query
+        .split_once('#')
+        .map(|(head, _)| head)
+        .unwrap_or(without_query);
+    scrub_secret_tokens(without_query_or_frag)
 }
 
 /// Computes lowercase hex SHA-256 of the raw body bytes.
@@ -401,5 +421,31 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&matched).unwrap();
         assert_eq!(parsed["id"], 7);
         assert!(parsed.get("result").is_some());
+    }
+
+    #[test]
+    fn rejects_invalid_secret_header_bytes_without_echoing_secret() {
+        let cfg = NodeConfig::default();
+        let bad = RuntimeSecrets {
+            cf_access_client_id: "bad\r\nheader-secret".to_string(),
+            cf_access_client_secret: "valid-secret".to_string(),
+            hmac_key: None,
+        };
+        let err = IntelClient::new(&cfg, bad).unwrap_err();
+        assert!(matches!(
+            err,
+            ClientError::InvalidSecretHeader("CF-Access-Client-Id")
+        ));
+        assert!(!err.to_string().contains("header-secret"));
+    }
+
+    #[test]
+    fn sanitize_redirect_location_strips_query_and_fragment() {
+        assert_eq!(
+            sanitize_redirect_location(
+                "https://team.cloudflareaccess.com/cdn-cgi/access/login?token=secret#frag"
+            ),
+            "https://team.cloudflareaccess.com/cdn-cgi/access/login"
+        );
     }
 }

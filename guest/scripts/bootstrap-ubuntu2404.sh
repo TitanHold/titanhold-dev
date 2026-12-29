@@ -129,6 +129,10 @@ ufw --force reset
 ufw default deny incoming
 ufw default allow outgoing
 if [[ -n "${TITANHOLD_ALLOW_SSH_SUBNET}" ]]; then
+  if [[ ! "${TITANHOLD_ALLOW_SSH_SUBNET}" =~ ^[0-9a-fA-F.:]+(/[0-9]{1,3})?$ ]]; then
+    echo "error: invalid TITANHOLD_ALLOW_SSH_SUBNET '${TITANHOLD_ALLOW_SSH_SUBNET}'; expected IP or CIDR" >&2
+    exit 1
+  fi
   echo "warn: TITANHOLD_ALLOW_SSH_SUBNET=${TITANHOLD_ALLOW_SSH_SUBNET} — permitting TCP/22 from subnet" >&2
   ufw allow from "${TITANHOLD_ALLOW_SSH_SUBNET}" to any port 22 proto tcp comment "TitanHold-Dev scoped LAN SSH"
 elif [[ "${TITANHOLD_ALLOW_LAN_SSH}" == "subnet" ]]; then

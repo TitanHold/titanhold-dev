@@ -282,32 +282,30 @@ EOF
 fi
 
 echo "[4/6] Seeding cliRemoteControlHostname in ${AGY_CFG_FILE}..."
+TMP_JSON="$(mktemp "${AGY_CFG_DIR}/.config.json.XXXXXX")"
 if [[ -f "${AGY_CFG_FILE}" ]]; then
-  TMP_JSON="$(mktemp "${AGY_CFG_DIR}/.config.json.XXXXXX")"
   jq --arg name "${NODE_ID}" '.cliRemoteControlHostname = $name' "${AGY_CFG_FILE}" > "${TMP_JSON}"
-  chown "${AGY_USER}:${AGY_USER}" "${TMP_JSON}"
-  chmod 0600 "${TMP_JSON}"
-  mv "${TMP_JSON}" "${AGY_CFG_FILE}"
 else
-  jq -n --arg name "${NODE_ID}" '{cliRemoteControlHostname: $name}' > "${AGY_CFG_FILE}"
-  chown "${AGY_USER}:${AGY_USER}" "${AGY_CFG_FILE}"
-  chmod 0600 "${AGY_CFG_FILE}"
+  jq -n --arg name "${NODE_ID}" '{cliRemoteControlHostname: $name}' > "${TMP_JSON}"
 fi
+chown "${AGY_USER}:${AGY_USER}" "${TMP_JSON}"
+chmod 0600 "${TMP_JSON}"
+mv "${TMP_JSON}" "${AGY_CFG_FILE}"
+TMP_JSON=""
 
 echo "[5/6] Registering zero-secret titanhold-intel stdio MCP bridge in ${AGY_MCP_FILE}..."
+TMP_MCP="$(mktemp "${AGY_CFG_DIR}/.mcp_config.json.XXXXXX")"
 if [[ -f "${AGY_MCP_FILE}" ]]; then
-  TMP_MCP="$(mktemp "${AGY_CFG_DIR}/.mcp_config.json.XXXXXX")"
   jq '.mcpServers["titanhold-intel"] = {command: "/usr/local/bin/titanhold-devd", args: ["mcp-stdio", "--config", "/etc/titanhold-dev/node.toml"]}' \
     "${AGY_MCP_FILE}" > "${TMP_MCP}"
-  chown "${AGY_USER}:${AGY_USER}" "${TMP_MCP}"
-  chmod 0600 "${TMP_MCP}"
-  mv "${TMP_MCP}" "${AGY_MCP_FILE}"
 else
   jq -n '{mcpServers: {"titanhold-intel": {command: "/usr/local/bin/titanhold-devd", args: ["mcp-stdio", "--config", "/etc/titanhold-dev/node.toml"]}}}' \
-    > "${AGY_MCP_FILE}"
-  chown "${AGY_USER}:${AGY_USER}" "${AGY_MCP_FILE}"
-  chmod 0600 "${AGY_MCP_FILE}"
+    > "${TMP_MCP}"
 fi
+chown "${AGY_USER}:${AGY_USER}" "${TMP_MCP}"
+chmod 0600 "${TMP_MCP}"
+mv "${TMP_MCP}" "${AGY_MCP_FILE}"
+TMP_MCP=""
 
 echo "[6/6] Enabling TitanHold-Dev systemd services..."
 if command -v titanhold-devd >/dev/null 2>&1; then

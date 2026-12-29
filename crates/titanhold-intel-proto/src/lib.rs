@@ -87,6 +87,53 @@ fn is_lower_alnum(b: u8) -> bool {
     b.is_ascii_lowercase() || b.is_ascii_digit()
 }
 
+/// Scrubs credential-like token prefixes (`eyJ`, `cf_`, `sk-`, `thp_`, `thk_`) embedded in free-form text.
+///
+/// Matches token prefixes at the start of the string or after a non-token character
+/// (`[^A-Za-z0-9_-]`) so ordinary identifiers containing substrings like `my_cf_var` are preserved.
+pub fn scrub_secret_tokens(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let prev_ok = i == 0 || !is_token_char(bytes[i - 1]);
+        if prev_ok {
+            let matched_prefix = SECRET_TOKEN_PREFIXES
+                .iter()
+                .find(|(prefix, _)| text[i..].starts_with(prefix));
+            if let Some(&(prefix, min_total_len)) = matched_prefix {
+                let mut end = i + prefix.len();
+                while end < bytes.len() && is_token_char(bytes[end]) {
+                    end += 1;
+                }
+                if end - i >= min_total_len {
+                    out.push_str(REDACTED_VALUE);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch = text[i..].chars().next().expect("valid UTF-8 char boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+const SECRET_TOKEN_PREFIXES: &[(&str, usize)] = &[
+    ("eyJ", 10),
+    ("cf_", 6),
+    ("sk-", 6),
+    ("thp_", 8),
+    ("thk_", 8),
+];
+
+fn is_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
 /// Scrubs sensitive keys and credential-like values in-place before emission or spooling.
 ///
 /// Returns the number of entries replaced with `[REDACTED]`.
@@ -104,7 +151,8 @@ pub fn sanitize_attributes(attrs: &mut BTreeMap<String, String>) -> usize {
             || trimmed_value.starts_with("cf_")
             || trimmed_value.starts_with("sk-")
             || trimmed_value.starts_with("thp_")
-            || trimmed_value.starts_with("thk_");
+            || trimmed_value.starts_with("thk_")
+            || scrub_secret_tokens(trimmed_value) != trimmed_value;
 
         if (key_sensitive || value_sensitive) && value != REDACTED_VALUE {
             *value = REDACTED_VALUE.to_string();
@@ -818,18 +866,38 @@ mod tests {
         attrs.insert("api_ref".to_string(), "sk-abcdef".to_string());
         attrs.insert("pair_ref".to_string(), "thp_0123456789abcdef".to_string());
         attrs.insert("key_ref".to_string(), "thk_0123456789abcdef".to_string());
+        attrs.insert(
+            "bearer_note".to_string(),
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9".to_string(),
+        );
+        attrs.insert(
+            "err_note".to_string(),
+            "invalid token thk_secretvalue123".to_string(),
+        );
         attrs.insert("safe_field".to_string(), "hyper_v".to_string());
+        attrs.insert("safe_var".to_string(), "my_cf_setting".to_string());
 
         let count = sanitize_attributes(&mut attrs);
-        assert_eq!(count, 10);
+        assert_eq!(count, 12);
         for (k, v) in &attrs {
             if k == "safe_field" {
                 assert_eq!(v, "hyper_v");
+            } else if k == "safe_var" {
+                assert_eq!(v, "my_cf_setting");
             } else {
                 assert_eq!(v, REDACTED_VALUE, "key {k} should be redacted");
             }
         }
         assert_eq!(sanitize_attributes(&mut attrs), 0);
+
+        assert_eq!(
+            scrub_secret_tokens("rejected thk_abc123456789 and thp_9876543210"),
+            "rejected [REDACTED] and [REDACTED]"
+        );
+        assert_eq!(
+            scrub_secret_tokens("normal text with my_cf_flag and status=ok"),
+            "normal text with my_cf_flag and status=ok"
+        );
     }
 
     #[test]

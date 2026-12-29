@@ -64,10 +64,24 @@ if [[ ! "${NODE_ID}" =~ ^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$ ]]; then
   echo "error: invalid --node-id '${NODE_ID}'" >&2
   exit 1
 fi
-if [[ ! "${INTEL_URL}" =~ ^https:// ]]; then
-  echo "error: --intel-url must start with https://" >&2
+if [[ ! "${INTEL_URL}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/.*)?$ ]] \
+  || [[ "${INTEL_URL}" =~ [[:space:][:cntrl:]] ]] \
+  || [[ "${INTEL_URL}" == *'"'* || "${INTEL_URL}" == *"'"* || "${INTEL_URL}" == *'\'* ]]; then
+  echo "error: --intel-url must be a valid https:// URL without whitespace, quotes, backslashes, or embedded credentials" >&2
   exit 1
 fi
+if [[ ! "${ENVIRONMENT}" =~ ^[a-z0-9_-]{1,32}$ ]]; then
+  echo "error: invalid --environment '${ENVIRONMENT}'; expected ^[a-z0-9_-]{1,32}$" >&2
+  exit 1
+fi
+for num_pair in "cpus:${CPUS}" "memory-mb:${MEMORY_MB}" "disk-gb:${DISK_GB}"; do
+  label="${num_pair%%:*}"
+  val="${num_pair#*:}"
+  if [[ ! "${val}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: --${label} must be a positive integer (got '${val}')" >&2
+    exit 1
+  fi
+done
 if [[ ! -f "${SSH_PUBKEY_FILE}" ]]; then
   echo "error: SSH public key not found: ${SSH_PUBKEY_FILE}" >&2
   exit 1
@@ -77,7 +91,16 @@ if [[ "${DRY_RUN}" == "false" && ! -f "${BASE_IMAGE}" ]]; then
   exit 1
 fi
 
-SSH_KEY="$(tr -d '\r\n' < "${SSH_PUBKEY_FILE}")"
+SSH_KEY="$(python3 - "${SSH_PUBKEY_FILE}" <<'PY'
+import sys
+from pathlib import Path
+lines = [ln.strip() for ln in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if ln.strip()]
+if len(lines) != 1 or any(ord(ch) < 32 or ord(ch) == 127 for ch in lines[0]):
+    print("error: SSH public key file must contain exactly one non-empty line without control characters", file=sys.stderr)
+    sys.exit(1)
+print(lines[0])
+PY
+)"
 OUT_DIR="${VM_DIR}/${NODE_ID}"
 OVERLAY_QCOW2="${OUT_DIR}/${NODE_ID}.qcow2"
 SEED_ISO="${OUT_DIR}/${NODE_ID}-cidata.iso"

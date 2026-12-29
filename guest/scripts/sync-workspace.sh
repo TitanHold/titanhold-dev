@@ -222,9 +222,14 @@ if sync_github:
         gh_root.mkdir(parents=True, exist_ok=True)
 
         def sync_one_repo(full_name: str):
-            if not _GH_REPO_RE.match(full_name) or ".." in full_name.split("/"):
+            parts = full_name.split("/")
+            if (
+                not _GH_REPO_RE.match(full_name)
+                or len(parts) != 2
+                or any(p.startswith("-") or p in (".", "..") or ".." in p for p in parts)
+            ):
                 return full_name, False, "unsafe repository name rejected"
-            dest = safe_resolve_under(gh_root, full_name.split("/"))
+            dest = safe_resolve_under(gh_root, parts)
             if dest is None:
                 return full_name, False, "repository path escapes github mirror root"
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -238,7 +243,7 @@ if sync_github:
                     run_cmd(["git", "-C", str(dest), "pull", "--ff-only", "--quiet"])
                 action = "updated"
             else:
-                r = run_cmd(["git", "clone", "--quiet", f"https://github.com/{full_name}.git", str(dest)])
+                r = run_cmd(["git", "clone", "--quiet", "--", f"https://github.com/{full_name}.git", str(dest)])
                 if r.returncode != 0:
                     return full_name, False, r.stderr.strip()
                 run_cmd(["git", "-C", str(dest), "fetch", "--all", "--tags", "--quiet"])
@@ -568,6 +573,7 @@ if sync_cf:
                 cf_summary["kvs"].append(title)
                 all_keys = []
                 cursor = None
+                seen_cursors = set()
                 while True:
                     kcmd = ["kv", "keys", "list", "--namespace-id", nsid, "--limit", "1000"]
                     if cursor:
@@ -578,13 +584,17 @@ if sync_cf:
                     all_keys.extend(page)
                     if len(page) < 1000:
                         break
-                    cursor = page[-1].get("name")
-                    if not cursor:
+                    next_cursor = page[-1].get("name")
+                    if not next_cursor or next_cursor in seen_cursors:
                         break
+                    seen_cursors.add(next_cursor)
+                    cursor = next_cursor
                 safe_write_json(ndir / "keys.json", all_keys)
                 for k in all_keys:
                     kname = k["name"]
                     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", kname)
+                    if not safe_name or safe_name in (".", ".."):
+                        safe_name = "key_invalid"
                     res = run_cf_raw(["kv", "keys", "get", kname, "--namespace-id", nsid], text=False)
                     if res.returncode == 0:
                         ext = ".json" if res.stdout.lstrip().startswith((b"{", b"[")) else ".bin"
