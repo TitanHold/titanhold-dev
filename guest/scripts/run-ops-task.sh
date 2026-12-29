@@ -83,6 +83,11 @@ case "${AGY_MODE}" in
     ;;
 esac
 
+if [[ ! "${PRINT_TIMEOUT}" =~ ^[0-9]+[smh]?$ ]]; then
+  echo "error: --timeout must match ^[0-9]+[smh]?$ (got '${PRINT_TIMEOUT}')" >&2
+  exit 1
+fi
+
 if [[ ! "${MIN_QUOTA_PCT}" =~ ^[0-9]+([.][0-9]+)?$ ]] \
   || ! awk -v v="${MIN_QUOTA_PCT}" 'BEGIN { exit !(v >= 0 && v <= 100) }'; then
   echo "error: --min-quota-pct must be a number between 0 and 100 (got '${MIN_QUOTA_PCT}')" >&2
@@ -254,7 +259,7 @@ Local workspace notes:
 - Matched local repo directory: ${REPO_DIR:-"(not present locally; clone or inspect as permitted)"}
 
 Mandatory guardrails:
-1. Follow all TitanHold-Intel guardrails: never transmit raw secrets, OAuth tokens, or PII; maintain >=20% quota reserve; prefer Phoebe cross-family verification when another model family is active and honor server-assigned clean-room fallback when ops.titanhold.ca assigns a verify task to this node (never bypassing exclude_agent); enforce TitanHold/guap-ai metadata-only/workstation-pinned boundaries.
+1. Follow all TitanHold-Intel guardrails: never transmit raw secrets, OAuth tokens, or PII; maintain >=20% quota reserve; prefer cross-family verification when another model family is active and honor server-assigned clean-room fallback when ops.titanhold.ca assigns a verify task to this node (never bypassing exclude_agent); enforce metadata-only/workstation-pinned boundaries for restricted private repositories.
 2. When you finish, are blocked, or need review, call the \`titanhold_task_report\` MCP tool with \`task_id="${TASK_ID}"\`, accurate \`status\` (\`done\`, \`review_needed\`, \`blocked\`, or \`released\`), \`progress_pct\`, concise scrubbed \`summary\`, and \`commit_sha64\` / \`pr_url\` if applicable.
 EOF
 )"
@@ -266,10 +271,12 @@ if [[ "${USE_TARTARUS}" == "true" ]] && command -v tartarus >/dev/null 2>&1; the
   mkdir -p "${TARTARUS_DIR}/quarantine"
   chmod 0700 "${TARTARUS_DIR}" "${TARTARUS_DIR}/quarantine"
   WRAP_TTL_SECS=5460
-  if [[ "${PRINT_TIMEOUT}" =~ ^([0-9]+)s$ ]]; then
-    WRAP_TTL_SECS=$(( BASH_REMATCH[1] + 60 ))
+  if [[ "${PRINT_TIMEOUT}" =~ ^([0-9]+)s?$ ]]; then
+    WRAP_TTL_SECS=$(( 10#${BASH_REMATCH[1]} + 60 ))
   elif [[ "${PRINT_TIMEOUT}" =~ ^([0-9]+)m$ ]]; then
-    WRAP_TTL_SECS=$(( BASH_REMATCH[1] * 60 + 60 ))
+    WRAP_TTL_SECS=$(( 10#${BASH_REMATCH[1]} * 60 + 60 ))
+  elif [[ "${PRINT_TIMEOUT}" =~ ^([0-9]+)h$ ]]; then
+    WRAP_TTL_SECS=$(( 10#${BASH_REMATCH[1]} * 3600 + 60 ))
   fi
   WRITE_ROOT="${REPO_DIR:-${GITHUB_REAL}}"
   TASK_POLICY_FILE="${TARTARUS_DIR}/${SAFE_TASK_ID}-policy.json"

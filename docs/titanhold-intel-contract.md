@@ -76,5 +76,5 @@ The bridge automatically:
 
 ## 5. Mandatory Governance Boundaries
 
-- **`TitanHold/guap-ai`:** CI `workflow_run` metadata, one-way workstation heartbeats, and workstation-pinned tasks ONLY (`target_agent != "any"`, never cloud API runners).
-- **Phoebe Cross-Family Verification:** Never review or verify work from your own `model_family` or `exclude_agent`.
+- **Restricted Private Repositories:** CI `workflow_run` metadata, one-way workstation heartbeats, and workstation-pinned tasks ONLY (`target_agent != "any"`, never cloud API runners).
+- **Cross-Family Verification:** Never review or verify work from your own `model_family` or `exclude_agent`.

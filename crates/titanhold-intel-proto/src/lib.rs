@@ -177,7 +177,7 @@ pub enum HarnessType {
     Cli,
 }
 
-/// Model families accepted by live TitanHold-Intel for cross-family Phoebe verification.
+/// Model families accepted by live TitanHold-Intel for cross-family independent verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ModelFamily {
