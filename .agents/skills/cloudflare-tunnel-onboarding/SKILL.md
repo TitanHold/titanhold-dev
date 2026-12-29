@@ -50,7 +50,7 @@ Use the `cf` CLI (not Wrangler) when inspecting Cloudflare resources; do **not**
    /opt/titanhold-dev/guest/scripts/sync-workspace.sh --dry-run
    /opt/titanhold-dev/guest/scripts/sync-workspace.sh
    ```
-   Exports accessible GitHub repos to `~/github/` (excluding `TitanHold/guap-ai` unless `--include-guap-ai` is passed) and Cloudflare configs, Workers code, Pages, D1, KV, and R2 to `~/cloudflare/` without exporting Worker secret values or Tunnel tokens.
+   Exports accessible GitHub repos to `~/github/` (supporting `--exclude-repo <owner/repo>` or `TITANHOLD_SYNC_EXCLUDE_REPOS` to skip restricted repositories) and Cloudflare configs, Workers code, Pages, D1, KV, and R2 to `~/cloudflare/` without exporting Worker secret values or Tunnel tokens.
 5. **Optional autonomous ops task worker** (installed disabled by default; enable only after `agy`, `gh`, and `cf` sign-in are verified):
    ```bash
    /opt/titanhold-dev/guest/scripts/run-ops-task.sh --peek-only

@@ -8,9 +8,8 @@ set -euo pipefail
 #
 # Guardrails:
 # - Never exports Cloudflare Worker secret values or Tunnel secret tokens.
-# - Excludes `TitanHold/guap-ai` by default to honor the TitanHold-Intel
-#   metadata-only guardrail unless `--include-guap-ai` is explicitly passed on
-#   an owner-approved workstation VM.
+# - Supports `--exclude-repo <owner/repo>` (and `TITANHOLD_SYNC_EXCLUDE_REPOS`)
+#   to omit restricted private repositories from VM mirrors.
 
 GITHUB_DIR="${HOME}/github"
 CLOUDFLARE_DIR="${HOME}/cloudflare"
@@ -18,7 +17,7 @@ MANIFEST_PATH="${HOME}/LOCAL_MIRROR_MANIFEST.md"
 SYNC_GITHUB="true"
 SYNC_CLOUDFLARE="true"
 CF_INCLUDE_DATA="true"
-INCLUDE_GUAP_AI="false"
+EXCLUDE_REPOS="${TITANHOLD_SYNC_EXCLUDE_REPOS:-}"
 DRY_RUN="false"
 GIT_CONCURRENCY="6"
 R2_CONCURRENCY="3"
@@ -34,7 +33,7 @@ Options:
   --github-only            Sync GitHub repositories only
   --cloudflare-only        Sync Cloudflare resources only
   --cf-configs-only        Export Cloudflare configs/DNS/Workers/Pages only (skip D1/KV/R2 data)
-  --include-guap-ai        Include TitanHold/guap-ai (excluded by default per AGENTS.md guardrail)
+  --exclude-repo <owner/repo>  Exclude a GitHub repository (repeatable; or set TITANHOLD_SYNC_EXCLUDE_REPOS)
   --git-concurrency <n>    Parallel git clone/fetch workers (default: 6)
   --r2-concurrency <n>     Parallel R2 object download workers (default: 3)
   --dry-run                Discover and print planned sync targets without writing files
@@ -50,7 +49,10 @@ while [[ $# -gt 0 ]]; do
     --github-only) SYNC_CLOUDFLARE="false"; shift ;;
     --cloudflare-only) SYNC_GITHUB="false"; shift ;;
     --cf-configs-only) CF_INCLUDE_DATA="false"; shift ;;
-    --include-guap-ai) INCLUDE_GUAP_AI="true"; shift ;;
+    --exclude-repo)
+      EXCLUDE_REPOS="${EXCLUDE_REPOS:+${EXCLUDE_REPOS},}${2:-}"
+      shift 2
+      ;;
     --git-concurrency) GIT_CONCURRENCY="${2:-6}"; shift 2 ;;
     --r2-concurrency) R2_CONCURRENCY="${2:-3}"; shift 2 ;;
     --dry-run) DRY_RUN="true"; shift ;;
@@ -63,7 +65,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-export SYNC_GITHUB SYNC_CLOUDFLARE CF_INCLUDE_DATA INCLUDE_GUAP_AI DRY_RUN
+export SYNC_GITHUB SYNC_CLOUDFLARE CF_INCLUDE_DATA EXCLUDE_REPOS DRY_RUN
 export GITHUB_DIR CLOUDFLARE_DIR MANIFEST_PATH GIT_CONCURRENCY R2_CONCURRENCY
 
 python3 - <<'PY'
@@ -82,7 +84,7 @@ from pathlib import Path
 sync_github = os.environ["SYNC_GITHUB"] == "true"
 sync_cf = os.environ["SYNC_CLOUDFLARE"] == "true"
 cf_include_data = os.environ["CF_INCLUDE_DATA"] == "true"
-include_guap_ai = os.environ["INCLUDE_GUAP_AI"] == "true"
+exclude_repos = {r.strip() for r in os.environ.get("EXCLUDE_REPOS", "").split(",") if r.strip()}
 dry_run = os.environ["DRY_RUN"] == "true"
 gh_root = Path(os.environ["GITHUB_DIR"]).expanduser()
 cf_root = Path(os.environ["CLOUDFLARE_DIR"]).expanduser()
@@ -207,13 +209,12 @@ if sync_github:
                 if name:
                     repo_names.add(name)
 
-    skipped_guap_ai = False
-    if not include_guap_ai and "TitanHold/guap-ai" in repo_names:
-        repo_names.remove("TitanHold/guap-ai")
-        skipped_guap_ai = True
+    skipped_repos = sorted(r for r in exclude_repos if r in repo_names)
+    for r in skipped_repos:
+        repo_names.discard(r)
 
     sorted_repos = sorted(repo_names)
-    print(f"Discovered {len(sorted_repos)} GitHub repositories across {user_login} and orgs {orgs}" + (" (excluded TitanHold/guap-ai)" if skipped_guap_ai else ""))
+    print(f"Discovered {len(sorted_repos)} GitHub repositories across {user_login} and orgs {orgs}" + (f" (excluded {len(skipped_repos)} repo(s))" if skipped_repos else ""))
 
     if dry_run:
         for rn in sorted_repos:

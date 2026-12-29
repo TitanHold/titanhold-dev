@@ -24,8 +24,8 @@ Follow these steps whenever modifying the `TitanHold-Intel` client, `mcp-stdio` 
 1. Preserve `#![forbid(unsafe_code)]`, `AGENT_ID_RE` validation (`^[a-z0-9][a-z0-9._-]{0,61}[a-z0-9]$`, no `..`), `sanitize_attributes` (`thp_`/`thk_` redaction), and secret-free disk spooling.
 2. Never send an `Origin` header to `/mcp` or `/api/actions`, and keep `reqwest::redirect::Policy::none()` enabled.
 3. Respect live governance boundaries:
-   - `TitanHold/guap-ai` is workstation-pinned and monitoring-only (`target_agent != "any"`, never cloud API runners).
-   - Phoebe verification must always remain cross-family / cross-agent (`exclude_agent`).
+   - Restricted internal repositories remain workstation-pinned and metadata-only (`target_agent != "any"`, never cloud API runners).
+   - Independent verification must always remain cross-family / cross-agent (`exclude_agent`).
 4. Run full verification:
    ```bash
    cargo fmt --all -- --check

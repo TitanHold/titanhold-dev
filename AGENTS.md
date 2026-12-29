@@ -25,8 +25,8 @@ These rules apply to all work inside the `titanhold-dev` repository.
 - All guest VMs operate outbound-only with **zero inbound LAN firewall ports** by default. Management ingress and SSH use `cloudflared` Tunnel (`TUNNEL_TOKEN` via environment variable, never argv) paired with Cloudflare Access.
 - Every HTTP client attaching Cloudflare Access Service Token headers (`CF-Access-Client-Id`, `CF-Access-Client-Secret`) MUST disable redirects (`reqwest::redirect::Policy::none()`) and omit any `Origin` header (`ops.titanhold.ca/mcp` rejects browser `Origin` headers with `403`). Treat `3xx` responses as authentication/policy errors.
 - Enforce `https://` for `intel_base_url` unless `allow_insecure_loopback = true` and the host is explicitly loopback (`127.0.0.1`, `localhost`, or `[::1]`).
-- **`TitanHold/guap-ai` Boundary:** Monitoring-only CI metadata, one-way workstation heartbeats, and workstation-pinned local tasks ONLY (`target_agent != "any"`, never cloud API runners). Zero PAT code reads, diffs, docs indexing, R2 code archives, or `127.0.0.1:9931` bridging.
-- **Phoebe Cross-Family Verification:** Never claim or verify work authored by the same model family (`google`, `anthropic`, `openai`, `open-weights`) or the same host agent (`exclude_agent`).
+- **`TitanHold-Intel` Restricted Repo Boundary:** Monitoring-only CI metadata, one-way workstation heartbeats, and workstation-pinned local tasks ONLY (`target_agent != "any"`, never cloud API runners) for restricted private repositories. Zero PAT code reads, diffs, docs indexing, R2 code archives, or loopback daemon bridging.
+- **Cross-Family Verification:** Never claim or verify work authored by the same model family (`google`, `anthropic`, `openai`, `open-weights`) or the same host agent (`exclude_agent`).
 - When interacting with Cloudflare resources or Workers, use the `cf` CLI (`cloudflare.config.ts`) rather than Wrangler, unless a project already has a Wrangler configuration file. Never commit `wrangler.jsonc` or `wrangler.toml` into this repository.
 
 ## Hypervisor Priorities & Parity
