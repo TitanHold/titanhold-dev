@@ -83,6 +83,12 @@ case "${AGY_MODE}" in
     ;;
 esac
 
+if [[ ! "${MIN_QUOTA_PCT}" =~ ^[0-9]+([.][0-9]+)?$ ]] \
+  || ! awk -v v="${MIN_QUOTA_PCT}" 'BEGIN { exit !(v >= 0 && v <= 100) }'; then
+  echo "error: --min-quota-pct must be a number between 0 and 100 (got '${MIN_QUOTA_PCT}')" >&2
+  exit 1
+fi
+
 for bin in titanhold-devd jq; do
   if ! command -v "${bin}" >/dev/null 2>&1; then
     echo "error: required binary not found on PATH: ${bin}" >&2
@@ -101,8 +107,11 @@ if [[ ! -f "${HARNESS_KEY_PATH}" ]]; then
   exit 0
 fi
 
-# Acquire a single-instance non-blocking lock.
-LOCK_BASE="${XDG_RUNTIME_DIR:-/tmp}"
+# Acquire a single-instance non-blocking lock in a private 0700 directory
+# (avoiding predictable /tmp lock paths when XDG_RUNTIME_DIR is unset under systemd).
+mkdir -p "${STATE_DIR}"
+chmod 0700 "${STATE_DIR}"
+LOCK_BASE="${XDG_RUNTIME_DIR:-${STATE_DIR}}"
 LOCK_FILE="${LOCK_BASE}/titanhold-task-worker-${USER:-titanhold}.lock"
 exec 9>"${LOCK_FILE}"
 if ! flock -n 9; then
@@ -207,8 +216,12 @@ titanhold-devd task report \
 
 mkdir -p "${STATE_DIR}"
 chmod 0700 "${STATE_DIR}"
+umask 077
 RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
 SAFE_TASK_ID="$(printf '%s' "${TASK_ID}" | tr -cd 'A-Za-z0-9._-')"
+if [[ -z "${SAFE_TASK_ID}" || "${SAFE_TASK_ID}" == "." || "${SAFE_TASK_ID}" == ".." ]]; then
+  SAFE_TASK_ID="task-$(date -u +%s)"
+fi
 LOG_FILE="${STATE_DIR}/${RUN_TS}-${SAFE_TASK_ID}.log"
 
 AGY_ARGS=(--input-format stream-json --output-format stream-json --mode "${AGY_MODE}" --print-timeout "${PRINT_TIMEOUT}")

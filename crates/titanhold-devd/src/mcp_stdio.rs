@@ -241,6 +241,7 @@ fn scrub_value_recursive(val: &mut Value, saved_key: bool) -> bool {
                     continue;
                 }
                 let is_key_field = k == "agentKey" || k == "agent_key";
+                let is_pair_field = k == "pairingCode" || k == "pairing_code";
                 if let Value::String(s) = v {
                     if is_key_field && s.starts_with("thk_") {
                         *s = if saved_key {
@@ -249,9 +250,18 @@ fn scrub_value_recursive(val: &mut Value, saved_key: bool) -> bool {
                             REDACTED_KEY_MARKER.to_string()
                         };
                         changed = true;
+                    } else if is_pair_field && s.starts_with("thp_") {
+                        *s = "[REDACTED_PAIRING_CODE]".to_string();
+                        changed = true;
                     } else if !is_key_field && contains_full_thk_token(s) {
                         *s = scrub_thk_tokens_in_text(s);
                         changed = true;
+                    } else if !is_pair_field && s.contains("thp_") {
+                        let scrubbed = titanhold_intel_proto::scrub_secret_tokens(s);
+                        if scrubbed != *s {
+                            *s = scrubbed;
+                            changed = true;
+                        }
                     }
                 } else if scrub_value_recursive(v, saved_key) {
                     changed = true;

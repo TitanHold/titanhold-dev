@@ -251,7 +251,18 @@ async fn dispatch(cli: Cli) -> Result<(), String> {
                 RuntimeSecrets::load(secrets_file.as_deref(), &cfg.access_token_json_path)
                     .map_err(|e| e.to_string())?;
             let pairing_code = match code {
-                Some(c) => c.trim().to_string(),
+                Some(c) => {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "level": "warn",
+                            "component": "titanhold-devd",
+                            "event": "pairing_code_argv_deprecated",
+                            "message": "prefer passing thp_* pairing code via stdin prompt instead of --code argv",
+                        })
+                    );
+                    c.trim().to_string()
+                }
                 None => read_pairing_code_from_stdin()?,
             };
             if !pairing_code.starts_with("thp_") {

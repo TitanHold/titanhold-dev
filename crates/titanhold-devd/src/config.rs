@@ -36,6 +36,8 @@ pub enum ConfigError {
     InvalidNodeId(#[from] ProtoError),
     #[error("invalid intel_base_url '{url}': {reason}")]
     InvalidIntelUrl { url: String, reason: String },
+    #[error("invalid cloudflared_metrics_url '{url}': {reason}")]
+    InvalidMetricsUrl { url: String, reason: String },
     #[error("invalid credentials file {path}: {reason}")]
     InvalidSecretsFile { path: PathBuf, reason: String },
     #[error("failed to save credentials file {path}: {reason}")]
@@ -258,6 +260,7 @@ impl NodeConfig {
         }
 
         validate_intel_url(&self.intel_base_url, self.allow_insecure_loopback)?;
+        validate_cloudflared_metrics_url(&self.cloudflared_metrics_url)?;
         Ok(())
     }
 
@@ -322,6 +325,44 @@ pub fn validate_intel_url(raw: &str, allow_insecure_loopback: bool) -> Result<()
 
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(ConfigError::InvalidIntelUrl {
+            url: raw.to_string(),
+            reason: "embedded URL credentials are forbidden".to_string(),
+        });
+    }
+
+    Ok(())
+}
+
+/// Validates `cloudflared_metrics_url`, permitting HTTP exclusively on loopback hosts.
+pub fn validate_cloudflared_metrics_url(raw: &str) -> Result<(), ConfigError> {
+    let parsed = Url::parse(raw).map_err(|err| ConfigError::InvalidMetricsUrl {
+        url: raw.to_string(),
+        reason: err.to_string(),
+    })?;
+
+    match parsed.scheme() {
+        "https" => {}
+        "http" => {
+            let host = parsed.host_str().unwrap_or_default();
+            if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+                return Err(ConfigError::InvalidMetricsUrl {
+                    url: raw.to_string(),
+                    reason: format!(
+                        "http:// metrics endpoint must be loopback (127.0.0.1, localhost, or [::1]; got '{host}')"
+                    ),
+                });
+            }
+        }
+        other => {
+            return Err(ConfigError::InvalidMetricsUrl {
+                url: raw.to_string(),
+                reason: format!("unsupported URL scheme '{other}'"),
+            });
+        }
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ConfigError::InvalidMetricsUrl {
             url: raw.to_string(),
             reason: "embedded URL credentials are forbidden".to_string(),
         });
@@ -638,6 +679,29 @@ watchdog_ttl_secs = 120
         let cfg = NodeConfig::parse_toml(ok, Path::new("node.toml")).unwrap();
         assert_eq!(cfg.heartbeat_interval_secs, MIN_HEARTBEAT_INTERVAL_SECS);
         assert_eq!(cfg.watchdog_ttl_secs, MIN_WATCHDOG_TTL_SECS);
+    }
+
+    #[test]
+    fn validates_cloudflared_metrics_url_is_loopback_or_https() {
+        assert!(validate_cloudflared_metrics_url("http://127.0.0.1:20241/metrics").is_ok());
+        assert!(validate_cloudflared_metrics_url("http://localhost:20241/metrics").is_ok());
+        assert!(validate_cloudflared_metrics_url("http://[::1]:20241/metrics").is_ok());
+        assert!(validate_cloudflared_metrics_url("https://metrics.example.com/metrics").is_ok());
+
+        for bad in [
+            "http://example.com:20241/metrics",
+            "http://169.254.169.254/latest/meta-data/",
+            "file:///etc/passwd",
+            "http://user:pass@127.0.0.1:20241/metrics",
+        ] {
+            assert!(
+                matches!(
+                    validate_cloudflared_metrics_url(bad),
+                    Err(ConfigError::InvalidMetricsUrl { .. })
+                ),
+                "expected InvalidMetricsUrl for {bad:?}"
+            );
+        }
     }
 
     #[test]

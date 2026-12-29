@@ -46,6 +46,14 @@ if [[ ! "${NODE_ID}" =~ ^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$ ]]; then
   echo "error: invalid --node-id '${NODE_ID}'" >&2
   exit 1
 fi
+for num_pair in "cpus:${CPUS}" "memory-gib:${MEMORY_GIB}" "disk-gib:${DISK_GIB}"; do
+  label="${num_pair%%:*}"
+  val="${num_pair#*:}"
+  if [[ ! "${val}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: --${label} must be a positive integer (got '${val}')" >&2
+    exit 1
+  fi
+done
 
 OUT_DIR="$(mktemp -d)"
 cleanup() {

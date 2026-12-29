@@ -23,6 +23,19 @@ function Test-TitanHoldNodeId {
     }
 }
 
+function Test-TitanHoldHttpsUrl {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$IntelBaseUrl
+    )
+
+    if ($IntelBaseUrl -notmatch '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/.*)?$' -or
+        $IntelBaseUrl -match '[\s\x00-\x1F\x7F"''\\]') {
+        throw "IntelBaseUrl must be a valid https:// URL without whitespace, control chars, quotes, backslashes, or embedded credentials (got '$IntelBaseUrl')."
+    }
+}
+
 function Ensure-ComIStreamWriterType {
     [CmdletBinding()]
     param()
@@ -101,14 +114,22 @@ function New-TitanHoldSeedIso {
     )
 
     Test-TitanHoldNodeId -NodeId $NodeId
-    if ($IntelBaseUrl -notmatch '^https://') {
-        throw "IntelBaseUrl must use https:// (got '$IntelBaseUrl')."
+    Test-TitanHoldHttpsUrl -IntelBaseUrl $IntelBaseUrl
+    if ($Environment -notmatch '^[a-z0-9_-]{1,32}$') {
+        throw "Invalid Environment '$Environment'. Expected ^[a-z0-9_-]{1,32}$."
+    }
+    if ($HostOs -notin @('windows', 'linux', 'mac_os')) {
+        throw "Invalid HostOs '$HostOs'. Expected one of: windows, linux, mac_os."
+    }
+    $cleanSshKey = $SshAuthorizedKey.Trim()
+    if (-not $cleanSshKey -or $cleanSshKey -match '[\r\n\x00-\x1F\x7F]') {
+        throw 'SshAuthorizedKey must be a non-empty single-line SSH public key without control characters.'
     }
 
     $resolvedTemplateDir = (Resolve-Path -Path $TemplateDir).Path
     $replacements = @{
         '__NODE_ID__'            = $NodeId
-        '__SSH_AUTHORIZED_KEY__' = $SshAuthorizedKey.Trim()
+        '__SSH_AUTHORIZED_KEY__' = $cleanSshKey
         '__HOST_OS__'            = $HostOs
         '__INTEL_BASE_URL__'     = $IntelBaseUrl.TrimEnd('/')
         '__ENVIRONMENT__'        = $Environment
@@ -131,7 +152,7 @@ function New-TitanHoldSeedIso {
             if (-not (Test-Path -Path $src)) {
                 throw "Missing cloud-init template: $src"
             }
-            $content = Get-Content -Path $src -Raw
+            $content = [IO.File]::ReadAllText($src, [Text.UTF8Encoding]::new($false))
             foreach ($key in $replacements.Keys) {
                 $content = $content.Replace($key, $replacements[$key])
             }
@@ -146,6 +167,7 @@ function New-TitanHoldSeedIso {
 
         Ensure-ComIStreamWriterType
         $fsi = New-Object -ComObject 'IMAPI2FS.MsftFileSystemImage'
+        $resultImage = $null
         try {
             # ISO9660 (1) + Joliet (2) = 3; cloud-init NoCloud matches volume label 'cidata'.
             $fsi.FileSystemsToCreate = 3
@@ -156,6 +178,9 @@ function New-TitanHoldSeedIso {
             [TitanHold.HyperV.ComIStreamWriter]::WriteToFile($resultImage.ImageStream, $OutputIsoPath)
         }
         finally {
+            if ($null -ne $resultImage) {
+                [void][Runtime.InteropServices.Marshal]::ReleaseComObject($resultImage)
+            }
             if ($null -ne $fsi) {
                 [void][Runtime.InteropServices.Marshal]::ReleaseComObject($fsi)
             }
@@ -198,12 +223,15 @@ function New-TitanHoldDevVM {
 
         [string]$VmRootDir = 'C:\ProgramData\TitanHold-Dev\VMs',
 
+        [ValidateRange(1, 256)]
         [int]$CpuCount = 4,
 
+        [ValidateRange(1, 4096)]
         [int]$MemoryGB = 8,
 
         [switch]$DynamicMemory,
 
+        [ValidateRange(8, 65536)]
         [int]$DiskGB = 64,
 
         [switch]$IndependentDisk,
@@ -214,8 +242,12 @@ function New-TitanHoldDevVM {
     )
 
     Test-TitanHoldNodeId -NodeId $NodeId
-    if ($IntelBaseUrl -notmatch '^https://') {
-        throw "IntelBaseUrl must use https:// (got '$IntelBaseUrl')."
+    Test-TitanHoldHttpsUrl -IntelBaseUrl $IntelBaseUrl
+    if ($Environment -notmatch '^[a-z0-9_-]{1,32}$') {
+        throw "Invalid Environment '$Environment'. Expected ^[a-z0-9_-]{1,32}$."
+    }
+    if ($ExpectedSha256 -and $ExpectedSha256.Trim() -notmatch '^[0-9a-fA-F]{64}$') {
+        throw 'ExpectedSha256 must be a 64-character hexadecimal SHA-256 digest.'
     }
     if (-not (Test-Path -Path $BaseVhdxPath)) {
         throw "Base VHDX not found: $BaseVhdxPath"
@@ -224,9 +256,9 @@ function New-TitanHoldDevVM {
         throw "SSH public key file not found: $SshPublicKeyPath"
     }
 
-    $sshKey = (Get-Content -Path $SshPublicKeyPath -Raw).Trim()
-    if (-not $sshKey) {
-        throw "SSH public key file is empty: $SshPublicKeyPath"
+    $sshKey = ([IO.File]::ReadAllText($SshPublicKeyPath, [Text.UTF8Encoding]::new($false))).Trim()
+    if (-not $sshKey -or $sshKey -match '[\r\n\x00-\x1F\x7F]') {
+        throw "SSH public key file must contain a single non-empty key line without control characters: $SshPublicKeyPath"
     }
 
     $vmDir = Join-Path $VmRootDir $NodeId
