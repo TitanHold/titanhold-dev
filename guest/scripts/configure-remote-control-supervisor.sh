@@ -2,37 +2,38 @@
 set -euo pipefail
 
 # Configure systemd user drop-in supervision so `agy remote-control serve`
-# starts under `tartarus wrap-acp` automatically on boot/reboot.
+# starts under an external ACP containment supervisor (`acp-supervisor wrap-acp`)
+# automatically on boot/reboot when installed.
 # Idempotent; safe to run either as root (with --user) or as the target user.
 
 TARGET_USER="${TITANHOLD_USER:-${SUDO_USER:-$(id -un)}}"
-TARTARUS_BIN="${TARTARUS_BIN:-/usr/local/bin/tartarus}"
+SUPERVISOR_BIN="${ACP_SUPERVISOR_BIN:-/usr/local/bin/acp-supervisor}"
 SKIP_IF_MISSING="false"
 FORCE_POLICY="false"
 DRY_RUN="false"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DROPIN_SRC="${SCRIPT_DIR}/../systemd/antigravity-cli-daemon.service.d/10-tartarus.conf"
-POLICY_SRC="${SCRIPT_DIR}/../tartarus/remote-control-policy.json"
+DROPIN_SRC="${SCRIPT_DIR}/../systemd/antigravity-cli-daemon.service.d/10-supervisor.conf"
+POLICY_SRC="${SCRIPT_DIR}/../supervisor/remote-control-policy.json"
 
 usage() {
   cat <<'EOF'
-Usage: configure-tartarus-remote-control.sh [options]
+Usage: configure-remote-control-supervisor.sh [options]
 
 Options:
-  --user <user>        Target Linux user running antigravity-cli-daemon.service (default: current user)
-  --tartarus-bin <p>   Path to tartarus binary (default: /usr/local/bin/tartarus)
-  --skip-if-missing    Exit 0 without changes if tartarus binary is not installed yet
-  --force-policy       Overwrite existing ~/.config/tartarus/remote-control-policy.json
-  --dry-run            Show planned changes without modifying files or systemd
-  -h, --help           Show this help message
+  --user <user>             Target Linux user running antigravity-cli-daemon.service (default: current user)
+  --supervisor-bin <path>   Path to ACP supervisor binary (default: /usr/local/bin/acp-supervisor)
+  --skip-if-missing         Exit 0 without changes if supervisor binary is not installed yet
+  --force-policy            Overwrite existing ~/.config/acp-supervisor/remote-control-policy.json
+  --dry-run                 Show planned changes without modifying files or systemd
+  -h, --help                Show this help message
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --user) TARGET_USER="${2:-}"; shift 2 ;;
-    --tartarus-bin) TARTARUS_BIN="${2:-}"; shift 2 ;;
+    --supervisor-bin) SUPERVISOR_BIN="${2:-}"; shift 2 ;;
     --skip-if-missing) SKIP_IF_MISSING="true"; shift ;;
     --force-policy) FORCE_POLICY="true"; shift ;;
     --dry-run) DRY_RUN="true"; shift ;;
@@ -45,12 +46,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! -x "${TARTARUS_BIN}" ]]; then
+if [[ ! -x "${SUPERVISOR_BIN}" ]]; then
   if [[ "${SKIP_IF_MISSING}" == "true" ]]; then
-    echo "info: tartarus binary not found at ${TARTARUS_BIN}; skipping remote-control Tartarus drop-in."
+    echo "info: ACP supervisor binary not found at ${SUPERVISOR_BIN}; skipping remote-control supervisor drop-in."
     exit 0
   fi
-  echo "error: tartarus binary not found or not executable at ${TARTARUS_BIN}" >&2
+  echo "error: ACP supervisor binary not found or not executable at ${SUPERVISOR_BIN}" >&2
   exit 1
 fi
 
@@ -75,12 +76,12 @@ if [[ ! -f "${POLICY_SRC}" ]]; then
   exit 1
 fi
 
-CFG_DIR="${TARGET_HOME}/.config/tartarus"
+CFG_DIR="${TARGET_HOME}/.config/acp-supervisor"
 POLICY_DST="${CFG_DIR}/remote-control-policy.json"
-STATE_DIR="${TARGET_HOME}/.local/state/tartarus"
+STATE_DIR="${TARGET_HOME}/.local/state/acp-supervisor"
 QUARANTINE_DIR="${STATE_DIR}/quarantine"
 DROPIN_DIR="${TARGET_HOME}/.config/systemd/user/antigravity-cli-daemon.service.d"
-DROPIN_DST="${DROPIN_DIR}/10-tartarus.conf"
+DROPIN_DST="${DROPIN_DIR}/10-supervisor.conf"
 
 if [[ "${DRY_RUN}" == "true" ]]; then
   echo "[dry-run] user: ${TARGET_USER} (home: ${TARGET_HOME})"
@@ -155,7 +156,7 @@ else
   systemctl --user daemon-reload >/dev/null 2>&1 || true
 fi
 
-echo "Configured Tartarus supervision for antigravity-cli-daemon.service (${TARGET_USER})."
+echo "Configured ACP supervisor for antigravity-cli-daemon.service (${TARGET_USER})."
 echo "Policy:  ${POLICY_DST}"
 echo "Drop-in: ${DROPIN_DST}"
 echo "Apply immediately with: systemctl --user restart antigravity-cli-daemon.service"

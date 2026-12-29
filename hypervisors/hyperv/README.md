@@ -36,7 +36,7 @@ Preview safely with `-WhatIf`:
     -BaseVhdxPath C:\Images\titanhold-dev-golden.vhdx `
     -SwitchName "Default Switch" `
     -SshPublicKeyPath "$HOME\.ssh\id_ed25519.pub" `
-    -IntelBaseUrl "https://ops.titanhold.ca" `
+    -IntelBaseUrl "https://ops.example.com" `
     -CpuCount 4 `
     -MemoryGB 8 `
     -WhatIf
@@ -51,7 +51,7 @@ Deploy and start:
     -ExpectedSha256 "<SHA256_OF_GOLDEN_VHDX>" `
     -SwitchName "Default Switch" `
     -SshPublicKeyPath "$HOME\.ssh\id_ed25519.pub" `
-    -IntelBaseUrl "https://ops.titanhold.ca" `
+    -IntelBaseUrl "https://ops.example.com" `
     -CpuCount 4 `
     -MemoryGB 8 `
     -Start
@@ -64,19 +64,19 @@ Import-Module .\hypervisors\hyperv\TitanHold.HyperV.psd1
 Get-TitanHoldDevVMStatus -NodeId titanhold-hv-01
 ```
 
-## First-Boot Enrollment & Pairing (`ops.titanhold.ca`)
+## First-Boot Enrollment & Pairing (`ops.example.com`)
 
 Connect via Hyper-V VMConnect (or temporary LAN SSH if enabled) and run:
 
 ```bash
 sudo /opt/titanhold-dev/guest/scripts/enroll-node.sh \
   --node-id titanhold-hv-01 \
-  --intel-url https://ops.titanhold.ca \
+  --intel-url https://ops.example.com \
   --host-os windows \
   --environment dev
 ```
 
-Generate a 15-minute `thp_*` pairing code in `https://ops.titanhold.ca/` (**Harnesses & Tasks -> Pair an AI Harness**), then pair and start the daemon as `titanhold`:
+Generate a 15-minute `thp_*` pairing code in `https://ops.example.com/` (**Harnesses & Tasks -> Pair an AI Harness**), then pair and start the daemon as `titanhold`:
 
 ```bash
 sudo -iu titanhold

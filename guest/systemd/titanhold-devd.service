@@ -1,5 +1,5 @@
 [Unit]
-Description=TitanHold-Dev Management and Telemetry Daemon (ops.titanhold.ca)
+Description=TitanHold-Dev Management and Telemetry Daemon (Ops Hub)
 After=network-online.target titanhold-cloudflared.service
 Wants=network-online.target
 ConditionPathExists=/etc/titanhold-dev/node.toml

@@ -1,6 +1,6 @@
 [package]
 name = "titanhold-devd"
-description = "In-VM management, telemetry, and directive daemon for TitanHold-Dev nodes integrating with TitanHold-Intel over Cloudflare Access."
+description = "In-VM management, telemetry, and directive daemon for TitanHold-Dev nodes integrating with an Ops Hub over Cloudflare Access."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

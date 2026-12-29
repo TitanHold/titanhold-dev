@@ -1,21 +1,21 @@
 ---
-name: titanhold-intel-sync
+name: ops-hub-sync
 description: >-
-  Validates, updates, and verifies alignment between TitanHold-Dev and the live
-  TitanHold-Intel operations hub (https://ops.titanhold.ca), including
-  POST /api/actions, BuilderWatchdogDO leases, POST /mcp stdio bridging,
+  Validates, updates, and verifies alignment between TitanHold-Dev and the
+  Ops Hub control plane (https://ops.example.com), including
+  POST /api/actions, watchdog leases, POST /mcp stdio bridging,
   JSON Schemas, and loopback integration tests.
 ---
 
-# TitanHold-Intel (`ops.titanhold.ca`) Sync
+# Ops Hub (`ops.example.com`) Sync
 
-Follow these steps whenever modifying the `TitanHold-Intel` client, `mcp-stdio` bridge, or protocol types.
+Follow these steps whenever modifying the Ops Hub client, `mcp-stdio` bridge, or protocol types.
 
 ## Source of Truth Files
 
 - Rust types & `format_ops_host_summary`: [lib.rs](../../../crates/titanhold-intel-proto/src/lib.rs)
 - JSON Schemas: [heartbeat.v1.schema.json](../../../schemas/heartbeat.v1.schema.json), [task-report.v1.schema.json](../../../schemas/task-report.v1.schema.json)
-- Contract docs: [titanhold-intel-contract.md](../../../docs/titanhold-intel-contract.md)
+- Contract docs: [ops-hub-contract.md](../../../docs/ops-hub-contract.md)
 - MCP Stdio bridge: [mcp_stdio.rs](../../../crates/titanhold-devd/src/mcp_stdio.rs)
 - Loopback integration test: [intel_loopback.rs](../../../crates/titanhold-devd/tests/intel_loopback.rs)
 
@@ -33,4 +33,4 @@ Follow these steps whenever modifying the `TitanHold-Intel` client, `mcp-stdio` 
    cargo test --workspace
    cargo run -p titanhold-devd -- oneshot --config schemas/node-config.example.toml --stdout-only | jq -e '.host_summary | length <= 140'
    ```
-5. Do not redeploy live `titanhold-intel` Workers or modify Cloudflare Access policies without explicit owner approval; when working on Workers, use `cf` CLI and `cloudflare.config.ts`.
+5. Do not redeploy live Ops Hub Workers or modify Cloudflare Access policies without explicit owner approval; when working on Workers, use `cf` CLI and `cloudflare.config.ts`.

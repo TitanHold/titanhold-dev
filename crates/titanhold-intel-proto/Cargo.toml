@@ -1,6 +1,6 @@
 [package]
 name = "titanhold-intel-proto"
-description = "Shared wire protocol types and sanitization helpers for TitanHold-Dev nodes integrating with TitanHold-Intel."
+description = "Shared wire protocol types and sanitization helpers for TitanHold-Dev nodes integrating with an Ops Hub control plane."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

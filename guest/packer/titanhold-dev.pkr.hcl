@@ -157,20 +157,20 @@ build {
   }
 
   provisioner "file" {
-    source      = "../tartarus"
-    destination = "/tmp/titanhold-tartarus"
+    source      = "../supervisor"
+    destination = "/tmp/titanhold-supervisor"
   }
 
   provisioner "shell" {
     inline = [
       "sudo install -m 0755 /tmp/titanhold-devd /usr/local/bin/titanhold-devd",
-      "sudo install -d -m 0755 /opt/titanhold-dev/guest/scripts /opt/titanhold-dev/guest/systemd /opt/titanhold-dev/guest/tartarus",
+      "sudo install -d -m 0755 /opt/titanhold-dev/guest/scripts /opt/titanhold-dev/guest/systemd /opt/titanhold-dev/guest/supervisor",
       "sudo cp -r /tmp/titanhold-scripts/* /opt/titanhold-dev/guest/scripts/",
       "sudo cp -r /tmp/titanhold-systemd/* /opt/titanhold-dev/guest/systemd/",
-      "sudo cp -r /tmp/titanhold-tartarus/* /opt/titanhold-dev/guest/tartarus/",
+      "sudo cp -r /tmp/titanhold-supervisor/* /opt/titanhold-dev/guest/supervisor/",
       "sudo chmod +x /opt/titanhold-dev/guest/scripts/*.sh",
       "sudo bash /opt/titanhold-dev/guest/scripts/bootstrap-ubuntu2404.sh",
-      "rm -rf /tmp/titanhold-devd /tmp/titanhold-scripts /tmp/titanhold-systemd /tmp/titanhold-tartarus",
+      "rm -rf /tmp/titanhold-devd /tmp/titanhold-scripts /tmp/titanhold-systemd /tmp/titanhold-supervisor",
       "sudo cloud-init clean --logs",
       "sudo truncate -s 0 /etc/machine-id"
     ]

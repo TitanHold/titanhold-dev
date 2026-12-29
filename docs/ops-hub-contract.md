@@ -1,6 +1,6 @@
-# TitanHold-Intel Integration Contract (Live `https://ops.titanhold.ca`)
+# Ops Hub Integration Contract (`https://ops.example.com`)
 
-This document describes the live production API of **`titanhold-intel`** (Cloudflare Worker at **`https://ops.titanhold.ca`**, D1 database `DOCS_DB`, Durable Object `BuilderWatchdogDO`, and Access app `titanhold-intel-protected`) and how `titanhold-devd` integrates with it.
+This document describes the API contract of the **Ops Hub** control plane (Cloudflare Worker at **`https://ops.example.com`**, D1 state store, watchdog lease Durable Object, and Cloudflare Access Service Auth application) and how `titanhold-devd` integrates with it.
 
 Machine-readable JSON Schemas:
 - [`schemas/heartbeat.v1.schema.json`](../schemas/heartbeat.v1.schema.json) (`agent_heartbeat`)
@@ -8,7 +8,7 @@ Machine-readable JSON Schemas:
 
 ## 1. Authentication & Cloudflare Access
 
-Every request targets `https://ops.titanhold.ca` with a **Cloudflare Access Service Token** authorized by a `Service Auth` policy (never follow `302` redirects to `*.cloudflareaccess.com`):
+Every request targets `https://ops.example.com` with a **Cloudflare Access Service Token** authorized by a `Service Auth` policy (never follow `302` redirects to `*.cloudflareaccess.com`):
 
 ```http
 CF-Access-Client-Id: <CLIENT_ID>
@@ -20,11 +20,11 @@ User-Agent: titanhold-devd/0.1.0-alpha.1
 Content-Type: application/json
 ```
 
-> **Important:** Never send a browser `Origin` header (`ops.titanhold.ca/mcp` rejects any `Origin` header with HTTP `403`, and `/api/actions` rejects cross-origin `Origin` headers with `403`).
+> **Important:** Never send a browser `Origin` header (`ops.example.com/mcp` rejects any `Origin` header with HTTP `403`, and `/api/actions` rejects cross-origin `Origin` headers with `403`).
 
 ## 2. Live `POST /api/actions` Multiplexer
 
-All harness pairing, heartbeat, and task coordination calls go to `POST https://ops.titanhold.ca/api/actions`:
+All harness pairing, heartbeat, and task coordination calls go to `POST https://ops.example.com/api/actions`:
 
 | `action` | Purpose | Key Fields |
 | :--- | :--- | :--- |
@@ -46,9 +46,9 @@ Accepted `model_family` values: `google`, `anthropic`, `openai`, `open-weights`,
 titanhold-hv-01 (hyper_v/windows; U24.04; tpm2=1 sb=1; load=0.15 mem=6.1/8.0G cf=4ha agy=active)
 ```
 
-## 3. Optional `BuilderWatchdogDO` VM Lease Endpoints
+## 3. Optional Watchdog Lease Endpoints
 
-When `watchdog_enabled = true`, `titanhold-devd run` tracks the VM lifetime against `BuilderWatchdogDO` (TTL clamped `900..=86400` seconds):
+When `watchdog_enabled = true`, `titanhold-devd run` tracks the VM lifetime against the watchdog lease Durable Object (TTL clamped `900..=86400` seconds):
 
 - `POST /watchdog/lease/acquire` — `{ lease_id, vm_name, project_id, zone, owner, ttl_ms }`
 - `POST /watchdog/lease/heartbeat` — `{ lease_id, ttl_ms }`
@@ -56,12 +56,12 @@ When `watchdog_enabled = true`, `titanhold-devd run` tracks the VM lifetime agai
 
 ## 4. Streamable HTTP MCP (`POST /mcp`) via `titanhold-devd mcp-stdio`
 
-`ops.titanhold.ca/mcp` serves stateless Streamable HTTP MCP (JSON or `text/event-stream`). Register `titanhold-devd mcp-stdio` in `~/.gemini/config/mcp_config.json` with zero secrets:
+`ops.example.com/mcp` serves stateless Streamable HTTP MCP (JSON or `text/event-stream`). Register `titanhold-devd mcp-stdio` in `~/.gemini/config/mcp_config.json` with zero secrets:
 
 ```json
 {
   "mcpServers": {
-    "titanhold-intel": {
+    "titanhold-ops": {
       "command": "/usr/local/bin/titanhold-devd",
       "args": ["mcp-stdio", "--config", "/etc/titanhold-dev/node.toml"]
     }

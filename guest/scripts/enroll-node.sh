@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # Enroll a TitanHold-Dev guest VM with Cloudflare Tunnel, Cloudflare Access Service Tokens,
-# and live TitanHold-Intel (https://ops.titanhold.ca). Secrets are read from environment
+# and an Ops Hub control plane (https://ops.example.com). Secrets are read from environment
 # variables or silent stdin prompts — never passed via command-line arguments or jq --arg.
 
 NODE_ID=""
-INTEL_URL="https://ops.titanhold.ca"
+INTEL_URL="https://ops.example.com"
 HOST_OS="windows"
 ENVIRONMENT="dev"
 SSH_CA_FILE=""
@@ -22,14 +22,14 @@ Usage: sudo enroll-node.sh --node-id <id> [options]
 
 Options:
   --node-id <id>          Lowercase agent/node ID (^[a-z0-9][a-z0-9._-]{0,61}[a-z0-9]$, no '..')
-  --intel-url <url>       TitanHold-Intel HTTPS base URL (default: https://ops.titanhold.ca)
+  --intel-url <url>       Ops Hub HTTPS base URL (default: https://ops.example.com)
   --host-os <os>          Host OS family: windows | linux | mac_os (default: windows)
   --environment <env>     Deployment environment label (default: dev)
   --ssh-ca-file <path>    Optional path to Cloudflare SSH CA public key to trust
   --git-name <name>       Optional non-secret git global user.name for the guest operator
   --git-email <email>     Optional non-secret git global user.email for the guest operator
   --agy-user <user>       Guest Linux user running agy (default: titanhold)
-  --enable-task-worker    Enable opt-in titanhold-task-worker.timer to poll ops.titanhold.ca
+  --enable-task-worker    Enable opt-in titanhold-task-worker.timer to poll the Ops Hub
   -h, --help              Show this help message
 
 Required secrets (via environment or silent prompt):
@@ -293,13 +293,13 @@ chmod 0600 "${TMP_JSON}"
 mv "${TMP_JSON}" "${AGY_CFG_FILE}"
 TMP_JSON=""
 
-echo "[5/6] Registering zero-secret titanhold-intel stdio MCP bridge in ${AGY_MCP_FILE}..."
+echo "[5/6] Registering zero-secret titanhold-ops stdio MCP bridge in ${AGY_MCP_FILE}..."
 TMP_MCP="$(mktemp "${AGY_CFG_DIR}/.mcp_config.json.XXXXXX")"
 if [[ -f "${AGY_MCP_FILE}" ]]; then
-  jq '.mcpServers["titanhold-intel"] = {command: "/usr/local/bin/titanhold-devd", args: ["mcp-stdio", "--config", "/etc/titanhold-dev/node.toml"]}' \
+  jq '.mcpServers["titanhold-ops"] = {command: "/usr/local/bin/titanhold-devd", args: ["mcp-stdio", "--config", "/etc/titanhold-dev/node.toml"]}' \
     "${AGY_MCP_FILE}" > "${TMP_MCP}"
 else
-  jq -n '{mcpServers: {"titanhold-intel": {command: "/usr/local/bin/titanhold-devd", args: ["mcp-stdio", "--config", "/etc/titanhold-dev/node.toml"]}}}' \
+  jq -n '{mcpServers: {"titanhold-ops": {command: "/usr/local/bin/titanhold-devd", args: ["mcp-stdio", "--config", "/etc/titanhold-dev/node.toml"]}}}' \
     > "${TMP_MCP}"
 fi
 chown "${AGY_USER}:${AGY_USER}" "${TMP_MCP}"
@@ -318,8 +318,8 @@ if [[ -f "${HARNESS_KEY_JSON}" ]]; then
   systemctl start titanhold-devd.service
 fi
 systemctl enable --now agy-remote-control-ensure.service || true
-if [[ -x "${SCRIPT_DIR}/configure-tartarus-remote-control.sh" ]]; then
-  "${SCRIPT_DIR}/configure-tartarus-remote-control.sh" --user "${AGY_USER}" --skip-if-missing || true
+if [[ -x "${SCRIPT_DIR}/configure-remote-control-supervisor.sh" ]]; then
+  "${SCRIPT_DIR}/configure-remote-control-supervisor.sh" --user "${AGY_USER}" --skip-if-missing || true
 fi
 if [[ "${ENABLE_TASK_WORKER}" == "true" ]]; then
   systemctl enable --now titanhold-task-worker.timer || true
@@ -339,7 +339,7 @@ cat <<EOF
 Enrollment complete for node '${NODE_ID}' (${INTEL_URL%/}).
 
 Next steps (run as ${AGY_USER}):
-  1. Generate a 15-minute single-use pairing code (thp_*) in https://ops.titanhold.ca/
+  1. Generate a 15-minute single-use pairing code (thp_*) in ${INTEL_URL%/}/
      (Harnesses & Tasks -> Pair an AI Harness) with agent_id='${NODE_ID}', harness_type='agy', model_family='google'.
   2. Pair this node (saves revocable thk_* key to 0600 ${HARNESS_KEY_JSON}):
        titanhold-devd pair --config /etc/titanhold-dev/node.toml
@@ -351,18 +351,18 @@ Next steps (run as ${AGY_USER}):
        gh auth login --git-protocol https
        gh auth setup-git
 ${CF_NEXT_STEP}
-  6. Sign in to Antigravity and start persistent Remote Control (supervised by Tartarus when /usr/local/bin/tartarus is installed):
+  6. Sign in to Antigravity and start persistent Remote Control (supervised when /usr/local/bin/acp-supervisor is installed):
        agy
        agy remote-control start --name "${NODE_ID}"
        agy remote-control status
-     (If you install /usr/local/bin/tartarus later, run:
-       /opt/titanhold-dev/guest/scripts/configure-tartarus-remote-control.sh && systemctl --user restart antigravity-cli-daemon.service)
+     (If you install /usr/local/bin/acp-supervisor later, run:
+       /opt/titanhold-dev/guest/scripts/configure-remote-control-supervisor.sh && systemctl --user restart antigravity-cli-daemon.service)
   7. Verify health:
        titanhold-devd doctor --config /etc/titanhold-dev/node.toml
   8. Optional: mirror accessible GitHub repos and Cloudflare configs/data locally:
        /opt/titanhold-dev/guest/scripts/sync-workspace.sh --dry-run
        /opt/titanhold-dev/guest/scripts/sync-workspace.sh
-  9. Optional: preview and enable the autonomous ops.titanhold.ca task worker timer (disabled by default):
+  9. Optional: preview and enable the autonomous Ops Hub task worker timer (disabled by default):
        /opt/titanhold-dev/guest/scripts/run-ops-task.sh --peek-only
        sudo systemctl enable --now titanhold-task-worker.timer
 EOF

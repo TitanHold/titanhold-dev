@@ -19,13 +19,13 @@ These rules apply to all work inside the `titanhold-dev` repository.
 - Credential wrappers must redact fields in `Debug` implementations and fail closed if a credentials file is group- or world-readable (`mode & 0o077 != 0`).
 - Never print, log, spool, or transmit raw secret tokens; `titanhold_intel_proto::sanitize_attributes` scrubs keys and prefixes (`eyJ`, `cf_`, `sk-`, `thp_`, `thk_`).
 
-## Network, Cloudflare & `TitanHold-Intel` Guardrails
+## Network, Cloudflare & Ops Hub Guardrails
 
-- Production `TitanHold-Intel` runs at **`https://ops.titanhold.ca`** (behind Cloudflare Access app `titanhold-intel-protected` with `Service Auth` policy, D1 `DOCS_DB`, `BuilderWatchdogDO`, and `POST /mcp`). Do **not** modify live Cloudflare Workers or Access policies from this repo without explicit owner approval.
+- The configured Ops Hub control plane defaults to **`https://ops.example.com`** (behind a Cloudflare Access application with a `Service Auth` policy, D1 state store, watchdog lease Durable Object, and `POST /mcp`). Do **not** modify live Cloudflare Workers or Access policies from this repo without explicit owner approval.
 - All guest VMs operate outbound-only with **zero inbound LAN firewall ports** by default. Management ingress and SSH use `cloudflared` Tunnel (`TUNNEL_TOKEN` via environment variable, never argv) paired with Cloudflare Access.
-- Every HTTP client attaching Cloudflare Access Service Token headers (`CF-Access-Client-Id`, `CF-Access-Client-Secret`) MUST disable redirects (`reqwest::redirect::Policy::none()`) and omit any `Origin` header (`ops.titanhold.ca/mcp` rejects browser `Origin` headers with `403`). Treat `3xx` responses as authentication/policy errors.
+- Every HTTP client attaching Cloudflare Access Service Token headers (`CF-Access-Client-Id`, `CF-Access-Client-Secret`) MUST disable redirects (`reqwest::redirect::Policy::none()`) and omit any `Origin` header (`/mcp` rejects browser `Origin` headers with `403`). Treat `3xx` responses as authentication/policy errors.
 - Enforce `https://` for `intel_base_url` unless `allow_insecure_loopback = true` and the host is explicitly loopback (`127.0.0.1`, `localhost`, or `[::1]`).
-- **`TitanHold-Intel` Restricted Repo Boundary:** Monitoring-only CI metadata, one-way workstation heartbeats, and workstation-pinned local tasks ONLY (`target_agent != "any"`, never cloud API runners) for restricted private repositories. Zero PAT code reads, diffs, docs indexing, R2 code archives, or loopback daemon bridging.
+- **Restricted Repo Boundary:** Monitoring-only CI metadata, one-way workstation heartbeats, and workstation-pinned local tasks ONLY (`target_agent != "any"`, never cloud API runners) for restricted private repositories. Zero PAT code reads, diffs, docs indexing, R2 code archives, or loopback daemon bridging.
 - **Cross-Family Verification:** Never claim or verify work authored by the same model family (`google`, `anthropic`, `openai`, `open-weights`) or the same host agent (`exclude_agent`).
 - When interacting with Cloudflare resources or Workers, use the `cf` CLI (`cloudflare.config.ts`) rather than Wrangler, unless a project already has a Wrangler configuration file. Never commit `wrangler.jsonc` or `wrangler.toml` into this repository.
 

@@ -21,7 +21,7 @@ type HmacSha256 = Hmac<Sha256>;
 const MAX_JSON_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 
-/// Errors returned while communicating with live TitanHold-Intel (`ops.titanhold.ca`).
+/// Errors returned while communicating with the Ops Hub control plane.
 #[derive(Debug, Error)]
 pub enum ClientError {
     #[error(transparent)]
@@ -36,13 +36,13 @@ pub enum ClientError {
     Transport(reqwest::Error),
     #[error("unexpected redirect HTTP {status} to '{location}'; verify Cloudflare Access Service Auth policy")]
     UnexpectedRedirect { status: u16, location: String },
-    #[error("TitanHold-Intel rejected request with HTTP {status}: {body}")]
+    #[error("Ops Hub rejected request with HTTP {status}: {body}")]
     HttpStatus { status: u16, body: String },
     #[error("invalid response body: {0}")]
     DecodeResponse(String),
 }
 
-/// Authenticated HTTPS client for TitanHold-Intel behind Cloudflare Access Service Tokens.
+/// Authenticated HTTPS client for an Ops Hub behind Cloudflare Access Service Tokens.
 ///
 /// Redirects are explicitly disabled so `CF-Access-Client-Id` and `CF-Access-Client-Secret`
 /// are never forwarded across origins, and no browser `Origin` header is ever sent.
@@ -111,7 +111,7 @@ impl IntelClient {
         self.post_json("/api/actions", req).await
     }
 
-    /// Acquires a VM lease on `BuilderWatchdogDO` via `POST /watchdog/lease/acquire`.
+    /// Acquires a VM lease via `POST /watchdog/lease/acquire`.
     pub async fn acquire_watchdog_lease(
         &self,
         req: &WatchdogAcquireRequest,
@@ -119,7 +119,7 @@ impl IntelClient {
         self.post_json("/watchdog/lease/acquire", req).await
     }
 
-    /// Renews an active VM lease on `BuilderWatchdogDO` via `POST /watchdog/lease/heartbeat`.
+    /// Renews an active VM lease via `POST /watchdog/lease/heartbeat`.
     pub async fn heartbeat_watchdog_lease(
         &self,
         req: &WatchdogHeartbeatRequest,
@@ -127,7 +127,7 @@ impl IntelClient {
         self.post_json("/watchdog/lease/heartbeat", req).await
     }
 
-    /// Releases a VM lease on `BuilderWatchdogDO` via `POST /watchdog/lease/release`.
+    /// Releases a VM lease via `POST /watchdog/lease/release`.
     pub async fn release_watchdog_lease(
         &self,
         req: &WatchdogReleaseRequest,

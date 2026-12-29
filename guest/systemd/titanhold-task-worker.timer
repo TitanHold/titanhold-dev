@@ -1,5 +1,5 @@
 [Unit]
-Description=Poll ops.titanhold.ca for eligible tasks every 5 minutes (opt-in)
+Description=Poll Ops Hub for eligible tasks every 5 minutes (opt-in)
 ConditionPathExists=/etc/titanhold-dev/node.toml
 ConditionPathExists=/home/titanhold/.config/titanhold/harness-key.json
 

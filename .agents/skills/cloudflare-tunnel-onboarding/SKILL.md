@@ -2,20 +2,20 @@
 name: cloudflare-tunnel-onboarding
 description: >-
   Onboards a TitanHold-Dev guest VM to Cloudflare Tunnel, Cloudflare Access
-  Service Tokens, and live TitanHold-Intel (ops.titanhold.ca) with zero inbound
+  Service Tokens, and an Ops Hub control plane (e.g., https://ops.example.com) with zero inbound
   LAN ports and optional SSH CA trust. Use when enrolling a VM, writing 0600
   credential files, pairing via thp_* codes, or debugging 302 Access redirects.
 ---
 
-# Cloudflare Tunnel & `ops.titanhold.ca` Onboarding
+# Cloudflare Tunnel & Ops Hub Onboarding
 
-Use the `cf` CLI (not Wrangler) when inspecting Cloudflare resources; do **not** modify live `titanhold-intel` Worker or Access settings without explicit owner approval.
+Use the `cf` CLI (not Wrangler) when inspecting Cloudflare resources; do **not** modify live Ops Hub Worker or Access settings without explicit owner approval.
 
 ## Prerequisites
 
 - A remotely managed, token-based Cloudflare Tunnel (`TUNNEL_TOKEN`).
-- A Cloudflare Access Service Token (`CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`) covered by a `Service Auth` policy on `titanhold-intel-protected` (`https://ops.titanhold.ca`).
-- A 15-minute single-use pairing code (`thp_*`) generated in `https://ops.titanhold.ca/` (**Harnesses & Tasks -> Pair an AI Harness**).
+- A Cloudflare Access Service Token (`CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`) covered by a `Service Auth` policy on the Ops Hub Access application (`https://ops.example.com`).
+- A 15-minute single-use pairing code (`thp_*`) generated in `https://ops.example.com/` (**Harnesses & Tasks -> Pair an AI Harness**).
 - Optional: Cloudflare SSH CA public key for Zero Trust Infrastructure Access short-lived SSH certificates.
 
 ## Steps
@@ -24,7 +24,7 @@ Use the `cf` CLI (not Wrangler) when inspecting Cloudflare resources; do **not**
    ```bash
    sudo /opt/titanhold-dev/guest/scripts/enroll-node.sh \
      --node-id <node-id> \
-     --intel-url https://ops.titanhold.ca \
+     --intel-url https://ops.example.com \
      --host-os <windows|linux|mac_os> \
      --environment dev \
      --git-name "<Name>" \
