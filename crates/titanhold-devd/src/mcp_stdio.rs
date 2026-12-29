@@ -253,14 +253,17 @@ fn scrub_value_recursive(val: &mut Value, saved_key: bool) -> bool {
                     } else if is_pair_field && s.starts_with("thp_") {
                         *s = "[REDACTED_PAIRING_CODE]".to_string();
                         changed = true;
-                    } else if !is_key_field && contains_full_thk_token(s) {
-                        *s = scrub_thk_tokens_in_text(s);
-                        changed = true;
-                    } else if !is_pair_field && s.contains("thp_") {
-                        let scrubbed = titanhold_intel_proto::scrub_secret_tokens(s);
-                        if scrubbed != *s {
-                            *s = scrubbed;
+                    } else {
+                        if !is_key_field && contains_full_thk_token(s) {
+                            *s = scrub_thk_tokens_in_text(s);
                             changed = true;
+                        }
+                        if !is_pair_field && s.contains("thp_") {
+                            let scrubbed = titanhold_intel_proto::scrub_secret_tokens(s);
+                            if scrubbed != *s {
+                                *s = scrubbed;
+                                changed = true;
+                            }
                         }
                     }
                 } else if scrub_value_recursive(v, saved_key) {
@@ -560,6 +563,29 @@ mod tests {
         let rendered = serde_json::to_string(&resp).unwrap();
         assert!(!rendered.contains("thk_rotatedsecret999999"));
         assert!(rendered.contains(REDACTED_KEY_MARKER));
+    }
+
+    #[test]
+    fn scrubs_both_thk_and_thp_tokens_in_same_string() {
+        let tmp = TempDir::new().unwrap();
+        let cfg = sample_cfg(&tmp);
+
+        let mut resp = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "result": {
+                "note": "paired thp_0123456789abcdef -> thk_9876543210fedcba",
+                "pairing_code": "thp_fieldsecret12345"
+            }
+        });
+        intercept_and_scrub_response(&cfg, &mut resp, false).unwrap();
+        let rendered = serde_json::to_string(&resp).unwrap();
+        assert!(!rendered.contains("thp_0123456789abcdef"));
+        assert!(!rendered.contains("thk_9876543210fedcba"));
+        assert!(!rendered.contains("thp_fieldsecret12345"));
+        assert!(rendered.contains(REDACTED_KEY_MARKER));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(rendered.contains("[REDACTED_PAIRING_CODE]"));
     }
 
     #[test]
