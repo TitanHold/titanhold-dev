@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Single-task autonomous worker for TitanHold-Intel (https://ops.titanhold.ca).
+# Single-task autonomous worker for the Ops Hub control plane (e.g. https://ops.example.com).
 # Intended to be invoked manually or via titanhold-task-worker.timer (opt-in).
 #
 # Safety & Guardrails:
@@ -31,7 +31,8 @@ AGY_MODE="${TASK_WORKER_MODE:-accept-edits}"
 PRINT_TIMEOUT="${TASK_WORKER_TIMEOUT:-5400s}"
 MIN_QUOTA_PCT="${TASK_WORKER_MIN_QUOTA_PCT:-20}"
 ALLOW_IDLE_PATROL="${TASK_WORKER_ALLOW_IDLE_PATROL:-false}"
-USE_TARTARUS="${TASK_WORKER_USE_TARTARUS:-true}"
+USE_SUPERVISOR="${TASK_WORKER_USE_SUPERVISOR:-true}"
+SUPERVISOR_BIN="${ACP_SUPERVISOR_BIN:-acp-supervisor}"
 PEEK_ONLY="false"
 STATE_DIR="${HOME}/.local/state/titanhold-dev/task-worker"
 
@@ -47,8 +48,8 @@ Options:
   --min-quota-pct <n>      Minimum remaining quota % required to claim a task (default: 20)
   --allow-idle-patrol      Allow claiming Auto-Pilot idle patrol tasks when queue is empty
   --no-idle-patrol         Disable idle patrol tasks (default)
-  --use-tartarus           Supervise agy via tartarus wrap-acp --inherit-stdin (default)
-  --no-tartarus            Run agy directly without tartarus wrap-acp wrapper
+  --use-supervisor         Supervise agy via acp-supervisor wrap-acp --inherit-stdin when present (default)
+  --no-supervisor          Run agy directly without an ACP supervisor wrapper
   --peek-only, --dry-run   Peek next eligible task without claiming or running agy
   -h, --help               Show this help message
 EOF
@@ -63,8 +64,8 @@ while [[ $# -gt 0 ]]; do
     --min-quota-pct) MIN_QUOTA_PCT="${2:-20}"; shift 2 ;;
     --allow-idle-patrol) ALLOW_IDLE_PATROL="true"; shift ;;
     --no-idle-patrol) ALLOW_IDLE_PATROL="false"; shift ;;
-    --use-tartarus) USE_TARTARUS="true"; shift ;;
-    --no-tartarus) USE_TARTARUS="false"; shift ;;
+    --use-supervisor) USE_SUPERVISOR="true"; shift ;;
+    --no-supervisor) USE_SUPERVISOR="false"; shift ;;
     --peek-only|--dry-run) PEEK_ONLY="true"; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
@@ -132,7 +133,7 @@ if [[ "${ALLOW_IDLE_PATROL}" != "true" ]]; then
 fi
 
 # Step 1: Peek before claiming when in peek-only mode or when idle patrol is disabled
-# (ops.titanhold.ca skips Idle Patrol in read-only peek mode, so explicit --allow-idle-patrol
+# (the Ops Hub skips Idle Patrol in read-only peek mode, so explicit --allow-idle-patrol
 # proceeds directly to the quota check and atomic claim).
 if [[ "${PEEK_ONLY}" == "true" || "${ALLOW_IDLE_PATROL}" != "true" ]]; then
   PEEK_JSON="$(titanhold-devd "${NEXT_ARGS[@]}" --peek)"
@@ -142,7 +143,7 @@ if [[ "${PEEK_ONLY}" == "true" || "${ALLOW_IDLE_PATROL}" != "true" ]]; then
   fi
   HAS_TASK="$(printf '%s' "${PEEK_JSON}" | jq -r 'if .task != null then "true" else "false" end')"
   if [[ "${HAS_TASK}" != "true" ]]; then
-    echo "info: no eligible tasks queued on ops.titanhold.ca."
+    echo "info: no eligible tasks queued on Ops Hub."
     exit 0
   fi
 fi
@@ -249,7 +250,7 @@ if [[ -z "${REPO_DIR}" && -d "${GITHUB_REAL}" ]]; then
 fi
 
 PROMPT_TEXT="$(cat <<EOF
-You are executing a claimed task from the TitanHold-Intel operations hub (https://ops.titanhold.ca) on headless node '${HOSTNAME:-titanhold-dev}'.
+You are executing a claimed task from the Ops Hub control plane on headless node '${HOSTNAME:-titanhold-dev}'.
 
 Claimed task payload (JSON):
 ${CLAIM_JSON}
@@ -259,17 +260,17 @@ Local workspace notes:
 - Matched local repo directory: ${REPO_DIR:-"(not present locally; clone or inspect as permitted)"}
 
 Mandatory guardrails:
-1. Follow all TitanHold-Intel guardrails: never transmit raw secrets, OAuth tokens, or PII; maintain >=20% quota reserve; prefer cross-family verification when another model family is active and honor server-assigned clean-room fallback when ops.titanhold.ca assigns a verify task to this node (never bypassing exclude_agent); enforce metadata-only/workstation-pinned boundaries for restricted private repositories.
+1. Follow all Ops Hub guardrails: never transmit raw secrets, OAuth tokens, or PII; maintain >=20% quota reserve; prefer cross-family verification when another model family is active and honor server-assigned clean-room fallback when the Ops Hub assigns a verify task to this node (never bypassing exclude_agent); enforce metadata-only/workstation-pinned boundaries for restricted private repositories.
 2. When you finish, are blocked, or need review, call the \`titanhold_task_report\` MCP tool with \`task_id="${TASK_ID}"\`, accurate \`status\` (\`done\`, \`review_needed\`, \`blocked\`, or \`released\`), \`progress_pct\`, concise scrubbed \`summary\`, and \`commit_sha64\` / \`pr_url\` if applicable.
 EOF
 )"
 
-# Supervise headless agy inside Tartarus wrap-acp (--inherit-stdin) when available.
-TARTARUS_CMD=(agy "${AGY_ARGS[@]}")
-if [[ "${USE_TARTARUS}" == "true" ]] && command -v tartarus >/dev/null 2>&1; then
-  TARTARUS_DIR="${STATE_DIR}/tartarus"
-  mkdir -p "${TARTARUS_DIR}/quarantine"
-  chmod 0700 "${TARTARUS_DIR}" "${TARTARUS_DIR}/quarantine"
+# Supervise headless agy inside an external ACP supervisor (`wrap-acp --inherit-stdin`) when available.
+SUPERVISOR_CMD=(agy "${AGY_ARGS[@]}")
+if [[ "${USE_SUPERVISOR}" == "true" ]] && command -v "${SUPERVISOR_BIN}" >/dev/null 2>&1; then
+  SUPERVISOR_DIR="${STATE_DIR}/supervisor"
+  mkdir -p "${SUPERVISOR_DIR}/quarantine"
+  chmod 0700 "${SUPERVISOR_DIR}" "${SUPERVISOR_DIR}/quarantine"
   WRAP_TTL_SECS=5460
   if [[ "${PRINT_TIMEOUT}" =~ ^([0-9]+)s?$ ]]; then
     WRAP_TTL_SECS=$(( 10#${BASH_REMATCH[1]} + 60 ))
@@ -279,7 +280,7 @@ if [[ "${USE_TARTARUS}" == "true" ]] && command -v tartarus >/dev/null 2>&1; the
     WRAP_TTL_SECS=$(( 10#${BASH_REMATCH[1]} * 3600 + 60 ))
   fi
   WRITE_ROOT="${REPO_DIR:-${GITHUB_REAL}}"
-  TASK_POLICY_FILE="${TARTARUS_DIR}/${SAFE_TASK_ID}-policy.json"
+  TASK_POLICY_FILE="${SUPERVISOR_DIR}/${SAFE_TASK_ID}-policy.json"
   jq -n \
     --arg write_root "${WRITE_ROOT}" \
     --arg cfg_dir "${HOME}/.config/titanhold" \
@@ -301,15 +302,15 @@ if [[ "${USE_TARTARUS}" == "true" ]] && command -v tartarus >/dev/null 2>&1; the
       ttlSecs: $ttl
     }' > "${TASK_POLICY_FILE}"
   chmod 0600 "${TASK_POLICY_FILE}"
-  export TARTARUS_POLICY_FILE="${TASK_POLICY_FILE}"
+  export ACP_SUPERVISOR_POLICY_FILE="${TASK_POLICY_FILE}"
 
-  TARTARUS_CMD=(
-    tartarus wrap-acp
+  SUPERVISOR_CMD=(
+    "${SUPERVISOR_BIN}" wrap-acp
     --ttl-secs "${WRAP_TTL_SECS}"
     --inherit-stdin
-    --state-file "${TARTARUS_DIR}/${SAFE_TASK_ID}-state.json"
-    --audit-log "${TARTARUS_DIR}/${SAFE_TASK_ID}-audit.jsonl"
-    --quarantine-dir "${TARTARUS_DIR}/quarantine"
+    --state-file "${SUPERVISOR_DIR}/${SAFE_TASK_ID}-state.json"
+    --audit-log "${SUPERVISOR_DIR}/${SAFE_TASK_ID}-audit.jsonl"
+    --quarantine-dir "${SUPERVISOR_DIR}/quarantine"
     --
     agy "${AGY_ARGS[@]}"
   )
@@ -317,7 +318,7 @@ fi
 
 set +e
 jq -nc --arg content "${PROMPT_TEXT}" '{event:"user",message:{content:$content}}' \
-  | "${TARTARUS_CMD[@]}" >"${LOG_FILE}" 2>&1
+  | "${SUPERVISOR_CMD[@]}" >"${LOG_FILE}" 2>&1
 AGY_RC=$?
 set -e
 

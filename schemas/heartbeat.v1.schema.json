@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ops.titanhold.ca/schemas/titanhold-intel/heartbeat.v1.schema.json",
-  "title": "TitanHold-Intel Live Agent Heartbeat Action (POST /api/actions)",
-  "description": "Live payload sent by titanhold-devd to POST https://ops.titanhold.ca/api/actions with action='agent_heartbeat'.",
+  "$id": "https://ops.example.com/schemas/ops-hub/heartbeat.v1.schema.json",
+  "title": "Ops Hub Agent Heartbeat Action (POST /api/actions)",
+  "description": "Payload sent by titanhold-devd to POST https://ops.example.com/api/actions with action='agent_heartbeat'.",
   "type": "object",
   "additionalProperties": false,
   "required": ["action", "agent_id", "agent_key"],

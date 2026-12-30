@@ -13,7 +13,7 @@ use crate::config::NodeConfig;
 
 const DIRECTIVE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Executes an allowlisted TitanHold-Intel directive and returns a sanitized report and event.
+/// Executes an allowlisted Ops Hub directive and returns a sanitized report and event.
 pub async fn execute_directive(
     cfg: &NodeConfig,
     directive: &ControlDirective,

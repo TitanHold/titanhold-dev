@@ -26,7 +26,7 @@ Options:
   --node-id <id>        Lowercase node ID (^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$)
   --base-image <path>   Base Ubuntu 24.04 golden qcow2 image
   --ssh-pubkey <path>   Path to operator SSH public key
-  --intel-url <url>     TitanHold-Intel HTTPS base URL
+  --intel-url <url>     Ops Hub HTTPS base URL
   --environment <env>   Environment label (default: dev)
   --network <net>       libvirt network name (default: default)
   --cpus <n>            vCPU count (default: 4)

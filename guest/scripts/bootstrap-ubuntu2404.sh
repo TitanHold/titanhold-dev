@@ -327,8 +327,8 @@ fi
 
 loginctl enable-linger "${TITANHOLD_USER}" || true
 
-if [[ -x "${SCRIPT_DIR}/configure-tartarus-remote-control.sh" ]]; then
-  "${SCRIPT_DIR}/configure-tartarus-remote-control.sh" --user "${TITANHOLD_USER}" --skip-if-missing || true
+if [[ -x "${SCRIPT_DIR}/configure-remote-control-supervisor.sh" ]]; then
+  "${SCRIPT_DIR}/configure-remote-control-supervisor.sh" --user "${TITANHOLD_USER}" --skip-if-missing || true
 fi
 
 echo "TitanHold-Dev bootstrap complete."

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ops.titanhold.ca/schemas/titanhold-intel/task-report.v1.schema.json",
-  "title": "TitanHold-Intel Live Task Progress Report Action (POST /api/actions)",
-  "description": "Live payload sent by titanhold-devd to POST https://ops.titanhold.ca/api/actions with action='report_task_progress'.",
+  "$id": "https://ops.example.com/schemas/ops-hub/task-report.v1.schema.json",
+  "title": "Ops Hub Task Progress Report Action (POST /api/actions)",
+  "description": "Payload sent by titanhold-devd to POST https://ops.example.com/api/actions with action='report_task_progress'.",
   "type": "object",
   "additionalProperties": false,
   "required": ["action", "task_id", "agent_id", "agent_key", "status", "summary"],

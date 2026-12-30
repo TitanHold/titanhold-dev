@@ -650,7 +650,7 @@ mod tests {
         let insecure = r#"
 node_id = "titanhold-hv-01"
 environment = "dev"
-intel_base_url = "http://ops.titanhold.ca"
+intel_base_url = "http://ops.example.com"
 "#;
         let err = NodeConfig::parse_toml(insecure, Path::new("node.toml")).unwrap_err();
         assert!(matches!(err, ConfigError::InvalidIntelUrl { .. }));
@@ -658,7 +658,7 @@ intel_base_url = "http://ops.titanhold.ca"
         let with_secret = r#"
 node_id = "titanhold-hv-01"
 environment = "dev"
-intel_base_url = "https://ops.titanhold.ca"
+intel_base_url = "https://ops.example.com"
 agent_key = "thk_oops"
 "#;
         let err = NodeConfig::parse_toml(with_secret, Path::new("node.toml")).unwrap_err();
@@ -734,7 +734,7 @@ watchdog_ttl_secs = 120
         let bad_toml = r#"
 node_id = "titanhold-hv-01"
 environment = "dev"
-intel_base_url = "https://ops.titanhold.ca"
+intel_base_url = "https://ops.example.com"
 agy_user = "../root"
 "#;
         assert!(matches!(

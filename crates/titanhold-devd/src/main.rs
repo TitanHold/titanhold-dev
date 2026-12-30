@@ -24,7 +24,7 @@ use titanhold_intel_proto::{
 #[command(
     name = "titanhold-devd",
     version,
-    about = "TitanHold-Dev in-VM telemetry, pairing, task, and MCP bridge daemon for ops.titanhold.ca"
+    about = "TitanHold-Dev in-VM telemetry, pairing, task, and MCP bridge daemon for an Ops Hub"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -33,14 +33,14 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run the continuous ops.titanhold.ca heartbeat, spool-flush, and optional watchdog lease loop.
+    /// Run the continuous Ops Hub heartbeat, spool-flush, and optional watchdog lease loop.
     Run {
         #[arg(long)]
         config: PathBuf,
         #[arg(long)]
         secrets_file: Option<PathBuf>,
     },
-    /// Collect a snapshot and either print it or send an agent_heartbeat to ops.titanhold.ca.
+    /// Collect a snapshot and either print it or send an agent_heartbeat to the Ops Hub.
     Oneshot {
         #[arg(long)]
         config: PathBuf,
@@ -58,12 +58,12 @@ enum Commands {
         #[arg(long)]
         code: Option<String>,
     },
-    /// Claim or peek tasks, or report progress, on ops.titanhold.ca.
+    /// Claim or peek tasks, or report progress, on the Ops Hub.
     Task {
         #[command(subcommand)]
         action: TaskCommands,
     },
-    /// Run the zero-secret Stdio MCP bridge proxying to POST https://ops.titanhold.ca/mcp.
+    /// Run the zero-secret Stdio MCP bridge proxying to POST /mcp on the Ops Hub.
     McpStdio {
         #[arg(long)]
         config: PathBuf,

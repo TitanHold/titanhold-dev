@@ -101,9 +101,10 @@ jobs:
             if ($ps7Tokens.Count -gt 0) { throw "PS7+-only tokens in $($f.FullName)" }
             Write-Host "OK: $($f.FullName)"
           }
-      - name: Validate JSON files and CLI smoke checks
+      - name: Validate JSON files, public hygiene, and CLI smoke checks
         run: |
-          python3 -c 'import json, pathlib; [json.loads(p.read_text(encoding="utf-8")) for p in list(pathlib.Path("schemas").glob("*.json")) + list(pathlib.Path("guest/tartarus").glob("*.json"))]'
+          python3 -c 'import json, pathlib; [json.loads(p.read_text(encoding="utf-8")) for p in list(pathlib.Path("schemas").glob("*.json")) + list(pathlib.Path("guest/supervisor").glob("*.json"))]'
+          cargo test --locked -p titanhold-devd --test public_hygiene
           cargo run --locked -p titanhold-devd -- validate-config --config schemas/node-config.example.toml
           cargo run --locked -p titanhold-devd -- oneshot --config schemas/node-config.example.toml --stdout-only | jq -e '.host_summary | length <= 140'
           cargo run --locked -p titanhold-devd -- doctor --json | jq -e '.all_required_ok != null'

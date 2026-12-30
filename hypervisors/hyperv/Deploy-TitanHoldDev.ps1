@@ -8,7 +8,7 @@
         -BaseVhdxPath C:\Images\titanhold-dev-golden.vhdx `
         -SwitchName "Default Switch" `
         -SshPublicKeyPath "$HOME\.ssh\id_ed25519.pub" `
-        -IntelBaseUrl "https://intel.titanhold.example" `
+        -IntelBaseUrl "https://ops.example.com" `
         -CpuCount 4 -MemoryGB 8 -Start
 #>
 [CmdletBinding(SupportsShouldProcess)]

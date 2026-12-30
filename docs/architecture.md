@@ -2,7 +2,7 @@
 
 ## 1. Design Goals
 
-TitanHold-Dev provides reproducible, ephemeral-friendly **Ubuntu 24.04 LTS** headless developer VMs with identical Antigravity, Rust, Python, Node.js, Git (2.41+ SHA-256), and Cloudflare tooling across Windows, Linux, and macOS hosts — integrated directly with the live **TitanHold-Intel** operations hub at **`https://ops.titanhold.ca`**.
+TitanHold-Dev provides reproducible, ephemeral-friendly **Ubuntu 24.04 LTS** headless developer VMs with identical Antigravity, Rust, Python, Node.js, Git (2.41+ SHA-256), and Cloudflare tooling across Windows, Linux, and macOS hosts — integrated directly with an **Ops Hub** control plane (example default `https://ops.example.com`).
 
 ## 2. Trust Boundaries
 
@@ -11,7 +11,7 @@ TitanHold-Dev provides reproducible, ephemeral-friendly **Ubuntu 24.04 LTS** hea
 | **Host <-> Guest** | No default host home mounts (`mounts: []` on Lima; no Enhanced Session drive mapping required on Hyper-V). SSH agent forwarding disabled (`AllowAgentForwarding no`, `ssh.forwardAgent: false`). |
 | **LAN <-> Guest** | `ufw` defaults to `deny incoming`, `allow outgoing`. Zero inbound ports required for operation. |
 | **Guest <-> Cloudflare Edge** | Outbound `cloudflared` tunnel using `TUNNEL_TOKEN` from `0600` `EnvironmentFile` (never visible in `/proc/<pid>/cmdline`). |
-| **Guest <-> `ops.titanhold.ca`** | HTTPS only (loopback HTTP allowed exclusively in local tests with `allow_insecure_loopback = true`). Requests carry `CF-Access-Client-Id`, `CF-Access-Client-Secret`, `X-TitanHold-Content-SHA256`, optional `X-TitanHold-Signature`, and NO `Origin` header. Redirects are rejected (`Policy::none()`). |
+| **Guest <-> Ops Hub (`ops.example.com`)** | HTTPS only (loopback HTTP allowed exclusively in local tests with `allow_insecure_loopback = true`). Requests carry `CF-Access-Client-Id`, `CF-Access-Client-Secret`, `X-TitanHold-Content-SHA256`, optional `X-TitanHold-Signature`, and NO `Origin` header. Redirects are rejected (`Policy::none()`). |
 | **LLM Context <-> Credentials** | `titanhold-devd mcp-stdio` keeps `CF-Access-*` and `thk_*` keys strictly inside `0600` files; newly issued `thk_*` keys from `titanhold_agent_pair` are saved atomically (`0600`) and scrubbed from stdout JSON-RPC responses before reaching LLM context. |
 | **In-Guest `agy` Sandbox** | Scoped AppArmor 4.0 profile (`/etc/apparmor.d/titanhold-agy`, `flags=(unconfined) { userns, }`) grants unprivileged user namespaces exclusively to root-owned `/usr/local/bin/agy` (`0755 root:root`) so `agy` `'auto'` mode sandboxing works while keeping Ubuntu 24.04's global `kernel.apparmor_restrict_unprivileged_userns = 1` hardening enabled. |
 | **Restricted Repo Isolation** | Monitoring-only CI metadata, one-way workstation heartbeats, and workstation-pinned local tasks (`target_agent != "any"`, never cloud API runners) for restricted private repositories. Zero PAT code reads, diffs, docs indexing, or R2 code archives. |
@@ -38,4 +38,4 @@ TitanHold-Dev provides reproducible, ephemeral-friendly **Ubuntu 24.04 LTS** hea
 
 ## 5. Offline Resilience (Secret-Free Spool)
 
-When outbound connectivity or `ops.titanhold.ca` is unavailable, `titanhold-devd` writes `SpooledHeartbeat` / `SpooledTaskReport` entries into `/var/lib/titanhold-dev/spool` (dir `0700`, files `0600`). **No `agent_key` (`thk_*`) is ever written to disk in spool files**; `agent_id` and `agent_key` are re-attached from `0600 harness-key.json` only in memory when draining queued entries oldest-first upon reconnection.
+When outbound connectivity or the Ops Hub (`ops.example.com`) is unavailable, `titanhold-devd` writes `SpooledHeartbeat` / `SpooledTaskReport` entries into `/var/lib/titanhold-dev/spool` (dir `0700`, files `0600`). **No `agent_key` (`thk_*`) is ever written to disk in spool files**; `agent_id` and `agent_key` are re-attached from `0600 harness-key.json` only in memory when draining queued entries oldest-first upon reconnection.

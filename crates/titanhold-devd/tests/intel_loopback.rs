@@ -291,7 +291,7 @@ async fn rejects_cloudflare_access_redirect_without_following() {
         String::new(),
         vec![(
             "Location",
-            "https://1ng.cloudflareaccess.com/cdn-cgi/access/login",
+            "https://team.cloudflareaccess.com/cdn-cgi/access/login",
         )],
     )])
     .await;

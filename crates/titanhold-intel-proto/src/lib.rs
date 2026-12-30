@@ -7,13 +7,13 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Canonical wire-protocol identifier matching the live TitanHold-Intel ops hub contract.
+/// Canonical wire-protocol identifier matching the Ops Hub contract.
 pub const PROTOCOL_VERSION: &str = "titanhold-intel.ops-hub.v1";
 
-/// Default production TitanHold-Intel base URL behind Cloudflare Access.
-pub const DEFAULT_OPS_BASE_URL: &str = "https://ops.titanhold.ca";
+/// Default Ops Hub base URL behind Cloudflare Access (override via `intel_base_url`).
+pub const DEFAULT_OPS_BASE_URL: &str = "https://ops.example.com";
 
-/// Maximum length accepted by TitanHold-Intel `paired_agents.host_summary`.
+/// Maximum length accepted by the Ops Hub `paired_agents.host_summary` field.
 pub const MAX_HOST_SUMMARY_CHARS: usize = 140;
 
 /// HTTP header carrying the protocol version identifier.
@@ -55,7 +55,7 @@ pub enum ProtoError {
     InvalidNodeIdChar(char),
 }
 
-/// Validates a node/agent identifier matching TitanHold-Intel's `AGENT_ID_RE`.
+/// Validates a node/agent identifier matching the Ops Hub `AGENT_ID_RE`.
 ///
 /// Allowed format: length `2..=63`, starts and ends with `[a-z0-9]`, interior chars `[a-z0-9._-]`,
 /// and no `".."` sequence.
@@ -163,7 +163,7 @@ pub fn sanitize_attributes(attrs: &mut BTreeMap<String, String>) -> usize {
     redacted
 }
 
-/// Harness types accepted by live TitanHold-Intel (`agent_pairing_codes` / `paired_agents`).
+/// Harness types accepted by the Ops Hub (`agent_pairing_codes` / `paired_agents`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HarnessType {
@@ -177,7 +177,7 @@ pub enum HarnessType {
     Cli,
 }
 
-/// Model families accepted by live TitanHold-Intel for cross-family independent verification.
+/// Model families accepted by the Ops Hub for cross-family independent verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ModelFamily {
@@ -188,7 +188,7 @@ pub enum ModelFamily {
     Other,
 }
 
-/// Harness availability statuses stored in TitanHold-Intel `paired_agents.status`.
+/// Harness availability statuses stored in Ops Hub `paired_agents.status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentStatus {
@@ -199,7 +199,7 @@ pub enum AgentStatus {
     Revoked,
 }
 
-/// Task categories accepted by TitanHold-Intel `agent_tasks.task_kind`.
+/// Task categories accepted by Ops Hub `agent_tasks.task_kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
@@ -295,7 +295,7 @@ impl fmt::Debug for AgentPairRequest {
     }
 }
 
-/// Pairing result returned once by TitanHold-Intel containing the new `thk_*` agent key.
+/// Pairing result returned once by the Ops Hub containing the new `thk_*` agent key.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPairResult {
@@ -331,7 +331,7 @@ pub struct AgentPairResponse {
     pub message: Option<String>,
 }
 
-/// `POST /api/actions` request recording a harness heartbeat on `ops.titanhold.ca`.
+/// `POST /api/actions` request recording a harness heartbeat on the Ops Hub.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentHeartbeatRequest {
     pub action: String,
@@ -522,7 +522,7 @@ impl fmt::Debug for ReportTaskProgressRequest {
     }
 }
 
-/// Request body for `POST /watchdog/lease/acquire` (`BuilderWatchdogDO`).
+/// Request body for `POST /watchdog/lease/acquire`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchdogAcquireRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -534,20 +534,20 @@ pub struct WatchdogAcquireRequest {
     pub ttl_ms: u64,
 }
 
-/// Request body for `POST /watchdog/lease/heartbeat` (`BuilderWatchdogDO`).
+/// Request body for `POST /watchdog/lease/heartbeat`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchdogHeartbeatRequest {
     pub lease_id: String,
     pub ttl_ms: u64,
 }
 
-/// Request body for `POST /watchdog/lease/release` (`BuilderWatchdogDO`).
+/// Request body for `POST /watchdog/lease/release`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchdogReleaseRequest {
     pub lease_id: String,
 }
 
-/// Lease record stored inside `BuilderWatchdogDO` SQLite storage.
+/// Lease record stored by the watchdog lease Durable Object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceLease {
     pub lease_id: String,
