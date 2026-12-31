@@ -6,6 +6,7 @@ macOS hosts use **Apple Virtualization.framework** (`vmType: "vz"`) via **Lima**
 
 - `mounts: []` — The host home directory and `~/.ssh` are **never** mounted into the guest VM.
 - `ssh.forwardAgent: false` — Host SSH agent forwarding is disabled.
+- Guest OpenSSH enforces PQC-first `KexAlgorithms` (`mlkem768x25519-sha256` on OpenSSH 9.9+, `sntrup761x25519-sha512` / `sntrup761x25519-sha512@openssh.com`, `ecdh-sha2-nistp521`, `ecdh-sha2-nistp384`) and `ECDSA P-521`/`P-384` host and operator keys (`ssh-keygen -t ecdsa -b 521`).
 - Guest `ufw` enforces `default deny incoming`; enrollment connects outbound via `cloudflared` and `agy remote-control`.
 
 ## Quickstart

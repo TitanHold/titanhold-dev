@@ -47,7 +47,7 @@ flowchart LR
 - **Zero-secret Stdio MCP bridge (`titanhold-devd mcp-stdio`)**: Proxies Antigravity's stdio MCP calls to `POST https://ops.example.com/mcp` (JSON & SSE), injects `agent_id`/`agent_key` from `0600 harness-key.json`, omits `Origin`, and scrubs newly minted `thk_*` keys from pairing responses before returning them to LLM context.
 - **Redirect-safe Access client**: `titanhold-devd` disables HTTP redirects (`Policy::none()`) so Service Token headers never leak across origins on a misconfigured `302` login redirect.
 - **Pure safe Rust**: Both [`titanhold-intel-proto`](crates/titanhold-intel-proto/src/lib.rs) and [`titanhold-devd`](crates/titanhold-devd/src/lib.rs) enforce `#![forbid(unsafe_code)]` with pinned `Cargo.lock`.
-- **Host isolation**: No host home mounts (`mounts: []` on Lima) or SSH agent forwarding (`AllowAgentForwarding no`, `ssh.forwardAgent: false`).
+- **Host isolation & PQC OpenSSH**: No host home mounts (`mounts: []` on Lima) or SSH agent forwarding (`AllowAgentForwarding no`, `ssh.forwardAgent: false`). Guest OpenSSH prioritizes `mlkem768x25519-sha256` (OpenSSH 9.9+), `sntrup761x25519-sha512`, `ecdh-sha2-nistp521`, and `ecdh-sha2-nistp384` key exchange, ECDSA P-521/P-384 operator and host keys (`ssh-keygen -t ecdsa -b 521`, `~/.ssh/id_ecdsa.pub`), and Cloudflare SSH CA certificate verification.
 
 ## Quickstarts
 
@@ -60,7 +60,7 @@ See [hypervisors/hyperv/README.md](hypervisors/hyperv/README.md).
     -NodeId titanhold-hv-01 `
     -BaseVhdxPath C:\Images\titanhold-dev-golden.vhdx `
     -SwitchName "Default Switch" `
-    -SshPublicKeyPath "$HOME\.ssh\id_ed25519.pub" `
+    -SshPublicKeyPath "$HOME\.ssh\id_ecdsa.pub" `
     -IntelBaseUrl "https://ops.example.com" `
     -CpuCount 4 -MemoryGB 8 -Start
 ```
@@ -73,7 +73,7 @@ See [hypervisors/kvm/README.md](hypervisors/kvm/README.md).
 ./hypervisors/kvm/deploy-kvm.sh \
   --node-id titanhold-kvm-01 \
   --base-image /var/lib/libvirt/images/titanhold-dev-golden.qcow2 \
-  --ssh-pubkey ~/.ssh/id_ed25519.pub \
+  --ssh-pubkey ~/.ssh/id_ecdsa.pub \
   --intel-url https://ops.example.com \
   --dry-run
 ```

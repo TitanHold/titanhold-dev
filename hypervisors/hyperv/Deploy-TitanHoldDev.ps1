@@ -7,7 +7,7 @@
         -NodeId titanhold-hv-01 `
         -BaseVhdxPath C:\Images\titanhold-dev-golden.vhdx `
         -SwitchName "Default Switch" `
-        -SshPublicKeyPath "$HOME\.ssh\id_ed25519.pub" `
+        -SshPublicKeyPath "$HOME\.ssh\id_ecdsa.pub" `
         -IntelBaseUrl "https://ops.example.com" `
         -CpuCount 4 -MemoryGB 8 -Start
 #>

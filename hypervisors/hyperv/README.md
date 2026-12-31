@@ -13,7 +13,7 @@ Windows **Hyper-V Generation 2** is the Tier-0 deployment target for **TitanHold
 
 - Windows 10/11 Pro/Enterprise or Windows Server 2022/2025 with Hyper-V enabled
 - Elevated PowerShell (`Run as Administrator`) for mutating commands
-- An SSH public key (`ed25519` recommended)
+- An SSH public key (`ECDSA P-521` recommended: `ssh-keygen -t ecdsa -b 521`)
 - A base Ubuntu 24.04 LTS Server VHDX:
   - **Recommended:** Build the golden VHDX with `guest/packer/titanhold-dev.pkr.hcl` (`-only=titanhold-dev.hyperv-iso.gen2`)
   - **Alternative:** Download the official Ubuntu 24.04 cloud image (`.img`) and convert to fixed/dynamic `.vhdx` via `qemu-img convert -O vhdx`
@@ -35,7 +35,7 @@ Preview safely with `-WhatIf`:
     -NodeId titanhold-hv-01 `
     -BaseVhdxPath C:\Images\titanhold-dev-golden.vhdx `
     -SwitchName "Default Switch" `
-    -SshPublicKeyPath "$HOME\.ssh\id_ed25519.pub" `
+    -SshPublicKeyPath "$HOME\.ssh\id_ecdsa.pub" `
     -IntelBaseUrl "https://ops.example.com" `
     -CpuCount 4 `
     -MemoryGB 8 `
@@ -50,7 +50,7 @@ Deploy and start:
     -BaseVhdxPath C:\Images\titanhold-dev-golden.vhdx `
     -ExpectedSha256 "<SHA256_OF_GOLDEN_VHDX>" `
     -SwitchName "Default Switch" `
-    -SshPublicKeyPath "$HOME\.ssh\id_ed25519.pub" `
+    -SshPublicKeyPath "$HOME\.ssh\id_ecdsa.pub" `
     -IntelBaseUrl "https://ops.example.com" `
     -CpuCount 4 `
     -MemoryGB 8 `
