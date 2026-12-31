@@ -14,8 +14,15 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
 unreachable_pub = "warn"
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = "warn"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+ptr_as_ptr = "deny"
+borrow_as_ptr = "deny"
+cast_possible_truncation = "warn"
