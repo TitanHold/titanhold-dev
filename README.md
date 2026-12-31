@@ -119,9 +119,12 @@ Inside the guest VM after running `guest/scripts/enroll-node.sh`:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo run -p titanhold-devd -- validate-config --config schemas/node-config.example.toml
-cargo run -p titanhold-devd -- oneshot --config schemas/node-config.example.toml --stdout-only | jq -e '.host_summary | length <= 140'
-cargo run -p titanhold-devd -- doctor --json
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo nextest run --workspace --locked
+cargo deny --locked check advisories bans licenses sources
+cargo vet check --locked
+cargo run --locked -p titanhold-devd -- validate-config --config schemas/node-config.example.toml
+cargo run --locked -p titanhold-devd -- oneshot --config schemas/node-config.example.toml --stdout-only | jq -e '.host_summary | length <= 140'
+cargo run --locked -p titanhold-devd -- doctor --json
 ```
