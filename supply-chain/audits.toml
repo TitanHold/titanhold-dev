@@ -1,4 +1,68 @@
 
 # cargo-vet audits file
 
-[audits]
+[[audits.block-buffer]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "0.10.4"
+notes = "RustCrypto block buffer; unsafe slice operations are bounded by buffer capacity and alignment."
+
+[[audits.cpufeatures]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "0.2.17"
+notes = "RustCrypto CPU feature probe; scoped to standard cpuid/xgetbv/getauxval/sysctlbyname calls."
+
+[[audits.crypto-common]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "0.1.7"
+notes = "RustCrypto trait definitions with #![forbid(unsafe_code)]."
+
+[[audits.digest]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "0.10.7"
+notes = "RustCrypto digest traits with #![forbid(unsafe_code)]."
+
+[[audits.fips203]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "0.5.0"
+notes = "Pure-Rust FIPS 203 ML-KEM implementation with #![deny(unsafe_code)], zeroize on drop, and zero FFI/build scripts."
+
+[[audits.generic-array]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "0.14.7"
+notes = "RustCrypto generic fixed-size array wrapper; unsafe transmutes/casts operate over same-layout GenericArray<T, N>."
+
+[[audits.keccak]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "0.1.6"
+notes = "RustCrypto Keccak-f[1600] permutation; portable safe Rust path with feature/target-gated ARMv8 crypto path."
+
+[[audits.rand_core]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "0.6.4"
+notes = "Standard RNG traits; unsafe limited to slice::from_raw_parts over initialized u32/u64 chunks."
+
+[[audits.sha3]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "0.10.9"
+notes = "RustCrypto SHA-3 and SHAKE XOF with #![forbid(unsafe_code)]."
+
+[[audits.version_check]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "0.9.5"
+notes = "Pure safe Rust rustc version parser used at build time."
+
+[[audits.zeroize_derive]]
+who = "TitanHold Supply-Chain Review"
+criteria = "safe-to-deploy"
+version = "1.5.0"
+notes = "Zeroize derive proc-macro with #![forbid(unsafe_code)]."

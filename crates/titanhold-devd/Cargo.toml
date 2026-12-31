@@ -14,9 +14,11 @@ path = "src/main.rs"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4.5", features = ["derive"] }
+fips203 = { workspace = true }
 hex = "0.4"
 hmac = "0.13"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-manual-roots-no-provider"] }
+rustls = { workspace = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
@@ -25,9 +27,13 @@ titanhold-intel-proto = { path = "../titanhold-intel-proto" }
 tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "time", "signal", "process", "fs", "net", "io-util", "io-std"] }
 toml = "1.2"
 url = "2.5"
+webpki-roots = { workspace = true }
+zeroize = "1.8"
 
 [dev-dependencies]
+ring = { workspace = true }
 tempfile = "3.14"
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 
 [lints]
 workspace = true
