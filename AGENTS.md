@@ -7,7 +7,8 @@ These rules apply to all work inside the `titanhold-dev` repository.
 - Every Rust crate in this workspace MUST declare `#![forbid(unsafe_code)]` in its crate root (`lib.rs` and `main.rs`). Use safe Rust and POSIX utilities (such as `df -Pk`) instead of `unsafe` FFI calls.
 - Keep `Cargo.lock` committed so builds stay reproducible and pinned.
 - This workspace intentionally pins Rust Edition `2021` and MSRV `1.80` (`Cargo.toml`) for broad Ubuntu 24.04 LTS / appliance toolchain compatibility.
-- All changes must pass `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
+- All changes must pass `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, `cargo nextest run --workspace --locked`, `cargo deny --locked check advisories bans licenses sources`, and `cargo vet check --locked` (maintaining audited delta entries in `supply-chain/audits.toml` on every dependency update).
+- Protocol and sanitizer invariants are exercised via `proptest` suites (`crates/titanhold-intel-proto/tests/proptest_proto.rs`), and mutation resilience is checked via scheduled/dispatch `cargo-mutants` in `.github/workflows/verify.yml`.
 
 ## Secrets & Credentials
 
@@ -36,3 +37,11 @@ These rules apply to all work inside the `titanhold-dev` repository.
 - **Priority 3:** macOS **Apple Virtualization.framework** via Lima (`vmType: "vz"`, `mounts: []`, `ssh.forwardAgent: false`).
 - Preserve cross-hypervisor parity in `guest/cloud-init/`, `guest/scripts/bootstrap-ubuntu2404.sh`, and `titanhold-devd` across both `amd64` and `arm64`.
 - All host deployment scripts must support safe dry-run previews (`-WhatIf` / `--dry-run`) and must never mount the host user's home directory or forward SSH agents into the guest by default.
+
+## Multi-Language, IaC & CI Verification Gates
+
+- **Bash (`guest/scripts/*.sh`, `hypervisors/{kvm,macos}/*.sh`)**: Start scripts with `set -euo pipefail`, keep them clean under `bash -n` and `shellcheck -S warning`, and never pass credentials on command lines.
+- **PowerShell (`hypervisors/hyperv/*.{ps1,psm1}`)**: Maintain strict Windows PowerShell 5.1 and PowerShell 7 AST compatibility (no `&&`, `||`, `??`, `??=`, or ternary expressions) and BOM-free UTF-8 with LF line endings.
+- **Packer HCL2 & Systemd (`guest/`)**: Keep secrets strictly in `0600` `EnvironmentFile` paths (zero secrets in argv, cloud-init templates, Packer vars, or disk spools).
+- **JSON Schemas & Configs (`schemas/*.json`, `guest/supervisor/*.json`)**: Keep Draft 2020-12 JSON Schemas valid UTF-8 JSON and verified by `cargo run --locked -p titanhold-devd -- validate-config`.
+- **GitHub Actions & Public Hygiene (`.github/workflows/*.yml`)**: Pin all actions by full 40-character commit SHA, declare minimal `permissions:`, pass `zizmor`, and pass `cargo test --locked -p titanhold-devd --test public_hygiene` on every change.
