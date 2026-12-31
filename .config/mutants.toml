@@ -1,0 +1,10 @@
+examine_globs = [
+  "crates/titanhold-intel-proto/src/**/*.rs",
+  "crates/titanhold-devd/src/config.rs",
+  "crates/titanhold-devd/src/spool.rs",
+]
+exclude_globs = [
+  "**/tests/**",
+]
+timeout_multiplier = 3.0
+minimum_test_timeout = 30

@@ -77,7 +77,11 @@ pub fn parse_proc_uptime(raw: &str) -> Option<u64> {
     let first = raw.split_whitespace().next()?;
     let secs = first.parse::<f64>().ok()?;
     if secs.is_finite() && secs >= 0.0 {
-        Some(secs.floor() as u64)
+        let floored = secs.floor();
+        if floored == 0.0 {
+            return Some(0);
+        }
+        format!("{floored:.0}").parse::<u64>().ok()
     } else {
         None
     }
@@ -144,7 +148,13 @@ pub fn parse_cloudflared_ha_connections(prometheus_body: &str) -> Option<u32> {
             };
             if let Ok(parsed) = value_str.parse::<f64>() {
                 if parsed.is_finite() && parsed >= 0.0 {
-                    return Some(parsed.round() as u32);
+                    let clamped = parsed.round().clamp(0.0, f64::from(u32::MAX));
+                    if clamped == 0.0 {
+                        return Some(0);
+                    }
+                    if let Ok(val) = format!("{clamped:.0}").parse::<u32>() {
+                        return Some(val);
+                    }
                 }
             }
         }
@@ -585,7 +595,7 @@ async fn probe_cloudflared_metrics(metrics_url: &str) -> (bool, Option<u32>) {
     const MAX_METRICS_BYTES: usize = 1024 * 1024;
     if resp
         .content_length()
-        .is_some_and(|len| len as usize > MAX_METRICS_BYTES)
+        .is_some_and(|len| usize::try_from(len).map_or(true, |n| n > MAX_METRICS_BYTES))
     {
         return (false, None);
     }
@@ -730,6 +740,11 @@ mod tests {
     #[test]
     fn parses_proc_and_df_metrics() {
         assert_eq!(parse_proc_uptime("12345.67 45678.90\n"), Some(12345));
+        assert_eq!(parse_proc_uptime("0.9 0.0\n"), Some(0));
+        assert_eq!(parse_proc_uptime("-0.0 0.0\n"), Some(0));
+        assert_eq!(parse_proc_uptime("-1.5 0.0\n"), None);
+        assert_eq!(parse_proc_uptime("NaN 0.0\n"), None);
+        assert_eq!(parse_proc_uptime("1e30 0.0\n"), None);
         assert_eq!(
             parse_proc_loadavg("0.15 0.25 0.35 1/240 999\n"),
             Some((0.15, 0.25, 0.35))
@@ -762,6 +777,22 @@ mod tests {
             parse_cloudflared_ha_connections(
                 "cloudflared_tunnel_ha_connections_failed{reason=\"x\"} 99\n"
             ),
+            None
+        );
+        assert_eq!(
+            parse_cloudflared_ha_connections("cloudflared_tunnel_ha_connections 0\n"),
+            Some(0)
+        );
+        assert_eq!(
+            parse_cloudflared_ha_connections("cloudflared_tunnel_ha_connections -0.0\n"),
+            Some(0)
+        );
+        assert_eq!(
+            parse_cloudflared_ha_connections("cloudflared_tunnel_ha_connections 99999999999\n"),
+            Some(u32::MAX)
+        );
+        assert_eq!(
+            parse_cloudflared_ha_connections("cloudflared_tunnel_ha_connections -1\n"),
             None
         );
 
