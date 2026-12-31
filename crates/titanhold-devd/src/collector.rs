@@ -575,8 +575,21 @@ async fn probe_systemd_unit(unit: &str, user_scope: bool, user: Option<&str>) ->
     }
 }
 
-async fn probe_cloudflared_metrics(metrics_url: &str) -> (bool, Option<u32>) {
+/// Probes the configured `cloudflared` Prometheus `/metrics` endpoint using the hardened TLS 1.3 client.
+pub async fn probe_cloudflared_metrics(metrics_url: &str) -> (bool, Option<u32>) {
+    let Ok(tls_config) = crate::tls::build_hardened_tls_config() else {
+        return (false, None);
+    };
+    probe_cloudflared_metrics_with_tls(metrics_url, tls_config).await
+}
+
+/// Probes a `cloudflared` Prometheus `/metrics` endpoint with an explicit `rustls::ClientConfig`.
+pub async fn probe_cloudflared_metrics_with_tls(
+    metrics_url: &str,
+    tls_config: rustls::ClientConfig,
+) -> (bool, Option<u32>) {
     let Ok(client) = Client::builder()
+        .use_preconfigured_tls(tls_config)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(PROBE_TIMEOUT)
         .build()

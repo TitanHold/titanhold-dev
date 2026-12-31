@@ -14,6 +14,7 @@ use titanhold_intel_proto::{
 };
 
 use crate::config::{NodeConfig, RuntimeSecrets};
+use crate::tls::build_hardened_tls_config;
 use crate::AGENT_VERSION;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -28,6 +29,8 @@ pub enum ClientError {
     InvalidNodeId(#[from] ProtoError),
     #[error("invalid characters in secret header value for {0}")]
     InvalidSecretHeader(&'static str),
+    #[error("failed to initialize TLS configuration: {0}")]
+    TlsConfig(#[from] rustls::Error),
     #[error("failed to build HTTP client: {0}")]
     Build(reqwest::Error),
     #[error("failed to serialize request body: {0}")]
@@ -56,6 +59,16 @@ pub struct IntelClient {
 impl IntelClient {
     /// Creates a new `IntelClient` from validated node configuration and runtime secrets.
     pub fn new(cfg: &NodeConfig, secrets: RuntimeSecrets) -> Result<Self, ClientError> {
+        let tls_config = build_hardened_tls_config()?;
+        Self::new_with_tls_config(cfg, secrets, tls_config)
+    }
+
+    /// Creates a new `IntelClient` using an explicit preconfigured `rustls::ClientConfig`.
+    pub fn new_with_tls_config(
+        cfg: &NodeConfig,
+        secrets: RuntimeSecrets,
+        tls_config: rustls::ClientConfig,
+    ) -> Result<Self, ClientError> {
         validate_node_id(&cfg.node_id)?;
         HeaderValue::from_str(&secrets.cf_access_client_id)
             .map_err(|_| ClientError::InvalidSecretHeader("CF-Access-Client-Id"))?;
@@ -66,6 +79,7 @@ impl IntelClient {
                 .map_err(|_| ClientError::InvalidSecretHeader("TITANHOLD_INTEL_HMAC_KEY"))?;
         }
         let http = Client::builder()
+            .use_preconfigured_tls(tls_config)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(cfg.request_timeout_secs))
             .user_agent(format!("titanhold-devd/{AGENT_VERSION}"))
