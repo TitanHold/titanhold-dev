@@ -22,4 +22,5 @@ All three targets converge on the same guest contract:
 1. Same user (`titanhold`) with `loginctl enable-linger titanhold`
 2. Same `/etc/titanhold-dev/node.toml` (`0640`) and `/etc/titanhold-dev/secrets.env` (`0600`)
 3. Same hardened systemd units (`titanhold-cloudflared.service`, `titanhold-devd.service`, `agy-remote-control-ensure.service`)
-4. Same Antigravity CLI, Remote Control daemon, Python SDK venv (`/opt/titanhold-dev/venv`), Rust stable, Node.js 22 LTS + `cf` CLI, and Git 2.41+ SHA-256 toolchain
+4. Same hardened OpenSSH posture (`KexAlgorithms` priority `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, `ecdh-sha2-nistp521`, `ecdh-sha2-nistp384`; operator keys `ssh-keygen -t ecdsa -b 521` / `id_ecdsa.pub`)
+5. Same Antigravity CLI, Remote Control daemon, Python SDK venv (`/opt/titanhold-dev/venv`), Rust stable, Node.js 22 LTS + `cf` CLI, and Git 2.41+ SHA-256 toolchain

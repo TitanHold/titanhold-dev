@@ -4,6 +4,7 @@ Linux hosts use **KVM/libvirt** with OVMF UEFI firmware, emulated TPM 2.0 (`swtp
 
 ## Prerequisites
 
+- Operator SSH public key (`ECDSA P-521` recommended: `ssh-keygen -t ecdsa -b 521`, producing `~/.ssh/id_ecdsa.pub`).
 - `qemu-kvm`, `qemu-utils`, `libvirt-daemon-system`, `virtinst`, `ovmf`, `swtpm`, and one of `cloud-image-utils` (`cloud-localds`), `xorriso`, or `genisoimage`.
 - Golden Ubuntu 24.04 `qcow2` image built via `guest/packer/titanhold-dev.pkr.hcl` (`-only=titanhold-dev.qemu.kvm`) or downloaded from Ubuntu Cloud Images.
 
@@ -13,7 +14,7 @@ Linux hosts use **KVM/libvirt** with OVMF UEFI firmware, emulated TPM 2.0 (`swtp
 ./hypervisors/kvm/deploy-kvm.sh \
   --node-id titanhold-kvm-01 \
   --base-image /var/lib/libvirt/images/titanhold-dev-golden.qcow2 \
-  --ssh-pubkey ~/.ssh/id_ed25519.pub \
+  --ssh-pubkey ~/.ssh/id_ecdsa.pub \
   --intel-url https://ops.example.com \
   --dry-run
 ```

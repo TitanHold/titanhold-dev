@@ -110,7 +110,50 @@ install -d -m 0755 -o root -g root /opt/titanhold-dev
 
 echo "[3/9] Hardening OpenSSH and UFW firewall (outbound-only default)..."
 install -d -m 0755 /etc/ssh/sshd_config.d
-cat > /etc/ssh/sshd_config.d/99-titanhold-dev.conf <<'EOF'
+
+# Ensure an ECDSA P-521 host key exists (replacing default P-256 host keys < 384 bits).
+ECDSA_HOST_BITS=0
+if [[ -f /etc/ssh/ssh_host_ecdsa_key.pub ]]; then
+  ECDSA_HOST_BITS="$(ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub 2>/dev/null | awk 'NR==1 {print $1}' || echo 0)"
+fi
+if [[ ! -f /etc/ssh/ssh_host_ecdsa_key ]] || [[ ! "${ECDSA_HOST_BITS}" =~ ^[0-9]+$ ]] || [[ "${ECDSA_HOST_BITS}" -lt 384 ]]; then
+  rm -f /etc/ssh/ssh_host_ecdsa_key /etc/ssh/ssh_host_ecdsa_key.pub
+  ssh-keygen -q -t ecdsa -b 521 -N "" -f /etc/ssh/ssh_host_ecdsa_key
+  chmod 0600 /etc/ssh/ssh_host_ecdsa_key
+  chmod 0644 /etc/ssh/ssh_host_ecdsa_key.pub
+fi
+
+# Probe `sshd -Q kex` dynamically so OpenSSH 9.9+ enables mlkem768x25519-sha256
+# while OpenSSH 9.6p1 (Ubuntu 24.04) falls back cleanly to sntrup761x25519-sha512@openssh.com
+# + P-521/P-384 ECDH, dropping standalone curve25519-sha256 and ecdh-sha2-nistp256.
+SUPPORTED_KEX="$(sshd -Q kex 2>/dev/null || true)"
+KEX_ALGORITHMS=""
+HAVE_SNTRUP=false
+for kex_alg in \
+  mlkem768x25519-sha256 \
+  sntrup761x25519-sha512 \
+  sntrup761x25519-sha512@openssh.com \
+  ecdh-sha2-nistp521 \
+  ecdh-sha2-nistp384; do
+  if printf '%s\n' "${SUPPORTED_KEX}" | grep -qxF "${kex_alg}"; then
+    if [[ "${kex_alg}" == "sntrup761x25519-sha512@openssh.com" && "${HAVE_SNTRUP}" == "true" ]]; then
+      continue
+    fi
+    if [[ "${kex_alg}" == "sntrup761x25519-sha512" ]]; then
+      HAVE_SNTRUP=true
+    fi
+    if [[ -n "${KEX_ALGORITHMS}" ]]; then
+      KEX_ALGORITHMS="${KEX_ALGORITHMS},${kex_alg}"
+    else
+      KEX_ALGORITHMS="${kex_alg}"
+    fi
+  fi
+done
+if [[ -z "${KEX_ALGORITHMS}" ]]; then
+  KEX_ALGORITHMS="sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp521,ecdh-sha2-nistp384"
+fi
+
+cat > /etc/ssh/sshd_config.d/99-titanhold-dev.conf <<EOF
 # Managed by TitanHold-Dev bootstrap-ubuntu2404.sh
 PermitRootLogin no
 PasswordAuthentication no
@@ -118,9 +161,15 @@ KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 AllowAgentForwarding no
 X11Forwarding no
+KexAlgorithms ${KEX_ALGORITHMS}
+# Prefer ECDSA P-521 / P-384 host and operator keys while preserving *-cert-v01@openssh.com
+# and CASignatureAlgorithms required by /etc/ssh/cloudflare_ssh_ca.pub (98-titanhold-cloudflare-ca.conf).
+HostKeyAlgorithms ecdsa-sha2-nistp521-cert-v01@openssh.com,ecdsa-sha2-nistp384-cert-v01@openssh.com,ssh-ed25519-cert-v01@openssh.com,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,ecdsa-sha2-nistp521,ecdsa-sha2-nistp384,rsa-sha2-512,rsa-sha2-256,ssh-ed25519
+PubkeyAcceptedAlgorithms ecdsa-sha2-nistp521-cert-v01@openssh.com,ecdsa-sha2-nistp384-cert-v01@openssh.com,ssh-ed25519-cert-v01@openssh.com,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,ecdsa-sha2-nistp521,ecdsa-sha2-nistp384,ssh-ed25519
+CASignatureAlgorithms ecdsa-sha2-nistp521,ecdsa-sha2-nistp384,ssh-ed25519,rsa-sha2-512,rsa-sha2-256
 # Note: TrustedUserCAKeys /etc/ssh/cloudflare_ssh_ca.pub is enabled by
 # enroll-node.sh only after /etc/ssh/cloudflare_ssh_ca.pub is installed so
-# `sshd -t` never fails on an unenrolled golden image.
+# \`sshd -t\` never fails on an unenrolled golden image.
 EOF
 sshd -t
 systemctl enable ssh >/dev/null 2>&1 || systemctl enable openssh-server >/dev/null 2>&1 || true

@@ -9,6 +9,7 @@ TitanHold-Dev provides reproducible, ephemeral-friendly **Ubuntu 24.04 LTS** hea
 | Boundary | Control |
 | :--- | :--- |
 | **Host <-> Guest** | No default host home mounts (`mounts: []` on Lima; no Enhanced Session drive mapping required on Hyper-V). SSH agent forwarding disabled (`AllowAgentForwarding no`, `ssh.forwardAgent: false`). |
+| **OpenSSH Transport & Auth** | `bootstrap-ubuntu2404.sh` probes `sshd -Q kex` to prioritize `mlkem768x25519-sha256` (OpenSSH 9.9+), `sntrup761x25519-sha512` (`@openssh.com` on 9.6p1), `ecdh-sha2-nistp521`, and `ecdh-sha2-nistp384` (dropping standalone `curve25519-sha256` and `ecdh-sha2-nistp256`), enforces an ECDSA P-521 host key (`ssh-keygen -t ecdsa -b 521`), and prefers `ecdsa-sha2-nistp521` / `ecdsa-sha2-nistp384` in `HostKeyAlgorithms`, `PubkeyAcceptedAlgorithms`, and `CASignatureAlgorithms` while preserving `*-cert-v01@openssh.com` and CA signature algorithms for `/etc/ssh/cloudflare_ssh_ca.pub`. |
 | **LAN <-> Guest** | `ufw` defaults to `deny incoming`, `allow outgoing`. Zero inbound ports required for operation. |
 | **Guest <-> Cloudflare Edge** | Outbound `cloudflared` tunnel using `TUNNEL_TOKEN` from `0600` `EnvironmentFile` (never visible in `/proc/<pid>/cmdline`). |
 | **Guest <-> Ops Hub (`ops.example.com`)** | HTTPS only (loopback HTTP allowed exclusively in local tests with `allow_insecure_loopback = true`). Requests carry `CF-Access-Client-Id`, `CF-Access-Client-Secret`, `X-TitanHold-Content-SHA256`, optional `X-TitanHold-Signature`, and NO `Origin` header. Redirects are rejected (`Policy::none()`). |

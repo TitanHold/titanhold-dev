@@ -19,7 +19,7 @@ Use this workflow when deploying or managing **TitanHold-Dev** nodes on Windows 
        -NodeId <node-id> `
        -BaseVhdxPath <path-to-vhdx> `
        -SwitchName "Default Switch" `
-       -SshPublicKeyPath "$HOME\.ssh\id_ed25519.pub" `
+       -SshPublicKeyPath "$HOME\.ssh\id_ecdsa.pub" `
        -IntelBaseUrl "https://<intel-host>" `
        -WhatIf
    ```
