@@ -68,19 +68,50 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Install shellcheck and jq
+      - name: Install shellcheck, jq, and python3-yaml
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends jq shellcheck
+          sudo apt-get install -y --no-install-recommends jq shellcheck python3-yaml
+      - name: Set up HashiCorp Packer
+        uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3.4.0
+        with:
+          version: "1.16.3"
       - name: Validate shell scripts (bash -n and shellcheck)
         run: |
           bash -n guest/scripts/*.sh hypervisors/kvm/*.sh hypervisors/macos/*.sh
           shellcheck -S warning guest/scripts/*.sh hypervisors/kvm/*.sh hypervisors/macos/*.sh
-      - name: Validate PowerShell 5.1 AST and BOM-free UTF-8
+      - name: Validate Packer templates (fmt and syntax)
+        run: |
+          packer fmt -check -recursive guest/packer
+          packer validate -syntax-only guest/packer/titanhold-dev.pkr.hcl
+      - name: Validate cloud-init YAML templates (stub-substituted)
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, yaml
+          subs = {
+              "__NODE_ID__": "tdev-ci-node-01",
+              "__SSH_AUTHORIZED_KEY__": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderKeyForCISyntaxCheckOnly ci@titanhold",
+              "__HOST_OS__": "ubuntu-24.04",
+              "__INTEL_BASE_URL__": "https://intel.example.invalid",
+              "__ENVIRONMENT__": "ci",
+          }
+          files = sorted(pathlib.Path("guest/cloud-init").glob("*.yaml.tmpl"))
+          assert files, "No cloud-init templates found"
+          for p in files:
+              text = p.read_text(encoding="utf-8")
+              for k, v in subs.items():
+                  text = text.replace(k, v)
+              leftover = re.findall(r"__[A-Z0-9_]+__", text)
+              assert not leftover, f"{p}: unreplaced placeholders {leftover}"
+              data = yaml.safe_load(text)
+              assert isinstance(data, dict), f"{p}: expected YAML mapping root"
+              print(f"OK: {p}")
+          PY
+      - name: Validate PowerShell 5.1 AST, BOM-free UTF-8, and PSScriptAnalyzer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $psFiles = @(Get-ChildItem -Path hypervisors -Recurse -Include '*.ps1','*.psm1' -File)
+          $psFiles = @(Get-ChildItem -Path hypervisors -Recurse -Include '*.ps1','*.psm1','*.psd1' -File)
           if ($psFiles.Count -eq 0) { throw 'Expected at least one PowerShell file' }
           foreach ($f in $psFiles) {
             $bytes = [IO.File]::ReadAllBytes($f.FullName)
@@ -101,6 +132,17 @@ jobs:
             if ($ps7Tokens.Count -gt 0) { throw "PS7+-only tokens in $($f.FullName)" }
             Write-Host "OK: $($f.FullName)"
           }
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force -RequiredVersion 1.25.0
+          }
+          Import-Module PSScriptAnalyzer -ErrorAction Stop
+          $findings = @(Invoke-ScriptAnalyzer -Path hypervisors -Recurse -Settings PSScriptAnalyzerSettings.psd1)
+          if ($findings.Count -gt 0) {
+            $findings | Format-Table -AutoSize
+            throw "PSScriptAnalyzer reported $($findings.Count) finding(s)"
+          }
+          Write-Host "OK: PSScriptAnalyzer clean"
       - name: Validate JSON files, public hygiene, and CLI smoke checks
         run: |
           python3 -c 'import json, pathlib; [json.loads(p.read_text(encoding="utf-8")) for p in list(pathlib.Path("schemas").glob("*.json")) + list(pathlib.Path("guest/supervisor").glob("*.json"))]'
