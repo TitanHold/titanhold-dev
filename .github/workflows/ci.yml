@@ -112,6 +112,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $psFiles = @(Get-ChildItem -Path hypervisors -Recurse -Include '*.ps1','*.psm1','*.psd1' -File)
+          $psFiles += Get-Item -LiteralPath 'PSScriptAnalyzerSettings.psd1' -ErrorAction Stop
           if ($psFiles.Count -eq 0) { throw 'Expected at least one PowerShell file' }
           foreach ($f in $psFiles) {
             $bytes = [IO.File]::ReadAllBytes($f.FullName)
@@ -132,11 +133,11 @@ jobs:
             if ($ps7Tokens.Count -gt 0) { throw "PS7+-only tokens in $($f.FullName)" }
             Write-Host "OK: $($f.FullName)"
           }
-          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer | Where-Object { $_.Version -eq [Version]'1.25.0' })) {
             Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
             Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force -RequiredVersion 1.25.0
           }
-          Import-Module PSScriptAnalyzer -ErrorAction Stop
+          Import-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -ErrorAction Stop
           $findings = @(Invoke-ScriptAnalyzer -Path hypervisors -Recurse -Settings PSScriptAnalyzerSettings.psd1)
           if ($findings.Count -gt 0) {
             $findings | Format-Table -AutoSize

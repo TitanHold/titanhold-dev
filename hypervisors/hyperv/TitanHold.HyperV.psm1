@@ -36,7 +36,7 @@ function Test-TitanHoldHttpsUrl {
     }
 }
 
-function Ensure-ComIStreamWriterType {
+function Initialize-ComIStreamWriterType {
     [CmdletBinding()]
     param()
 
@@ -165,7 +165,7 @@ function New-TitanHoldSeedIso {
             New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
         }
 
-        Ensure-ComIStreamWriterType
+        Initialize-ComIStreamWriterType
         $fsi = New-Object -ComObject 'IMAPI2FS.MsftFileSystemImage'
         $resultImage = $null
         try {
