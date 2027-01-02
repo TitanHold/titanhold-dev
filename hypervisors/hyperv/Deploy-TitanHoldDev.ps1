@@ -53,20 +53,22 @@ $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'TitanHold.HyperV.psd1') -Force
 
-New-TitanHoldDevVM `
-    -NodeId $NodeId `
-    -BaseVhdxPath $BaseVhdxPath `
-    -ExpectedSha256 $ExpectedSha256 `
-    -SwitchName $SwitchName `
-    -SshPublicKeyPath $SshPublicKeyPath `
-    -IntelBaseUrl $IntelBaseUrl `
-    -Environment $Environment `
-    -VmRootDir $VmRootDir `
-    -CpuCount $CpuCount `
-    -MemoryGB $MemoryGB `
-    -DynamicMemory:$DynamicMemory `
-    -DiskGB $DiskGB `
-    -IndependentDisk:$IndependentDisk `
-    -EnableNestedVirtualization:$EnableNestedVirtualization `
-    -Start:$Start `
-    -WhatIf:$WhatIfPreference
+if ($PSCmdlet.ShouldProcess($NodeId, 'Deploy TitanHold-Dev Hyper-V Gen 2 VM')) {
+    New-TitanHoldDevVM `
+        -NodeId $NodeId `
+        -BaseVhdxPath $BaseVhdxPath `
+        -ExpectedSha256 $ExpectedSha256 `
+        -SwitchName $SwitchName `
+        -SshPublicKeyPath $SshPublicKeyPath `
+        -IntelBaseUrl $IntelBaseUrl `
+        -Environment $Environment `
+        -VmRootDir $VmRootDir `
+        -CpuCount $CpuCount `
+        -MemoryGB $MemoryGB `
+        -DynamicMemory:$DynamicMemory `
+        -DiskGB $DiskGB `
+        -IndependentDisk:$IndependentDisk `
+        -EnableNestedVirtualization:$EnableNestedVirtualization `
+        -Start:$Start `
+        -WhatIf:$WhatIfPreference
+}
